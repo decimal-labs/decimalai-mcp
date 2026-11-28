@@ -7,13 +7,13 @@
     "url": "https://github.com/decimal-labs/decimalai-mcp",
     "source": "github"
   },
-  "version": "0.1.5",
+  "version": "0.2.0",
   "websiteUrl": "https://app.decimal.ai/skills",
   "packages": [
     {
       "registryType": "pypi",
       "identifier": "decimalai-mcp",
-      "version": "0.1.5",
+      "version": "0.2.0",
       "transport": {
         "type": "stdio"
       },
@@ -26,6 +26,12 @@
           "format": "string"
         }
       ]
+    }
+  ],
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://mcp.decimal.ai/mcp"
     }
   ]
 }

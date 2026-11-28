@@ -12,15 +12,30 @@ MCP server for the [DecimalAI](https://decimal.ai) skills registry — the regis
 
 <!-- mcp-name: ai.decimal/registry -->
 
-Gives any MCP client (Claude Desktop, Claude Code, Cursor, …) three read-only tools:
+Gives any MCP client (claude.ai, ChatGPT, Claude Desktop, Claude Code, Cursor, …) five read-only tools:
 
 | Tool | What it does |
 |---|---|
 | `search_skills(query, category?, sort?, limit?)` | Hybrid keyword/semantic search over the public registry |
 | `get_skill(slug)` | Full record: trust & safety-scan status, verified benchmark lift, SkillScore, ratings, SKILL.md body, and how to install it (`decimalai skills add <slug>`, the folder it lands in, and the Claude Code `--plugin-dir` line) |
 | `get_leaderboard(sort?, category?, window_days?, limit?)` | Ranked leaderboard: `skill_score`, `biggest_improvement`, `efficiency`, `top_rated` |
+| `get_skill_files(slug, user_approved?)` | Install a skill by writing its files, with no shell or Python: the folder name, where it goes (`.claude/skills/<name>/` or `.agents/skills/<name>/`), each file's path, size, mode and sha256, and SKILL.md's exact text |
+| `get_skill_file(slug, path, user_approved?, offset?)` | One more of those files, exactly as the registry serves it |
 
-**No API key required** — all three tools read public registry endpoints. If you set `DECIMAL_API_KEY` (from [app.decimal.ai/settings](https://app.decimal.ai/settings)), the same tools additionally show which skills your org has already installed (`installed_as`).
+The two install tools run the same checks as the Claude Code plugin's `/decimalai:install`: a blocked or withheld skill gets no files; a skill whose safety band isn't `passed` (`caution`, `unreviewed`) gets none until the agent has asked you and passes `user_approved=true`; every path stays inside the skill's folder; every file comes with the sha256 it was checked against. One install fetches the skill's files from the registry once.
+
+**No API key required** — every tool reads public registry endpoints. If you set `DECIMAL_API_KEY` (from [app.decimal.ai/settings](https://app.decimal.ai/settings)), the same tools additionally show which skills your org has already installed (`installed_as`).
+
+## Hosted: add it by URL, nothing to install
+
+`https://mcp.decimal.ai/mcp` runs this server for anyone (Streamable HTTP, no account, no key):
+
+```bash
+# Claude Code
+claude mcp add --transport http decimalai https://mcp.decimal.ai/mcp
+```
+
+In claude.ai: Settings → Connectors → Add custom connector, and paste the URL. Any other client: a Streamable HTTP server at that URL. The hosted server is anonymous only, so it never shows `installed_as`.
 
 ## Install
 
@@ -67,6 +82,14 @@ Omit the `env` block entirely for anonymous read-only access.
 | `DECIMAL_API_KEY` | *(unset)* | Optional. Unlocks per-org enrichment (e.g. `installed_as`) on the same public endpoints. |
 | `DECIMAL_API_URL` | `https://api.decimal.ai` | Point at a self-hosted / local backend. |
 
+## Running your own hosted copy
+
+```bash
+decimalai-mcp --http     # Streamable HTTP at http://0.0.0.0:$PORT/mcp (8080 if PORT is unset), /health for probes
+```
+
+It answers statelessly with JSON, so any number of instances can serve one URL. It refuses to start with `DECIMAL_API_KEY` set: a shared server would show that key's org data to every caller.
+
 ## Why no `check_manifest_impact` tool?
 
 The manifest-impact endpoint (`POST /api/v1/regression-check`) is authenticated on the platform — it analyzes **your org's** production traces against a candidate manifest, so there is no public variant to expose. This server is deliberately a read-only, key-optional public-registry surface. If demand shows up, an authed `check_manifest_impact` (requiring `DECIMAL_API_KEY`) is a natural v0.2 addition; the [regression-check GitHub Action](https://github.com/decimal-labs/regression-check) covers the CI use-case today.
@@ -75,7 +98,8 @@ The manifest-impact endpoint (`POST /api/v1/regression-check`) is authenticated 
 
 - `GET /api/v1/registry/skills` — browse/search
 - `GET /api/v1/registry/skills/{slug}` — detail
-- `GET /api/v1/registry/leaderboard` — ranked leaderboard (`category` filtering falls back to the browse endpoint's documented `view=ranks` mode, because the leaderboard endpoint is uncategorized)
+- `GET /api/v1/registry/leaderboard` — ranked leaderboard (`category` narrows it to one category and re-ranks inside it)
+- `GET /api/v1/registry/skills/{id}/bundle?formats=1&channel=mcp&purpose=pull` — a skill's files, for the two install tools. Each one served counts as one download of that skill.
 
 ## Development
 

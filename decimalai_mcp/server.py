@@ -9,14 +9,22 @@ Code)::
 
     decimalai-mcp
     # or: python -m decimalai_mcp.server
+
+Or as a hosted server over Streamable HTTP (what https://mcp.decimal.ai/mcp runs)::
+
+    decimalai-mcp --http            # 0.0.0.0, port $PORT or 8080, MCP at /mcp
 """
 
 from __future__ import annotations
 
+import functools
+import os
 import sys
-from typing import Optional
+from typing import Any, Callable, Optional
 
+import anyio
 from mcp.server.fastmcp import FastMCP
+from mcp.types import TextContent
 
 from . import __version__, api
 
@@ -48,7 +56,9 @@ mcp = FastMCP(
         "Read-only access to the DecimalAI public skills registry "
         "(https://app.decimal.ai/skills). Skills are ranked by measured "
         "effectiveness (verified A/B benchmarks, live pass rates, AI rater), "
-        "not download counts. No API key needed; set DECIMAL_API_KEY to see "
+        "not download counts. To install a skill: search_skills, then "
+        "get_skill_files and get_skill_file give you its exact files and where "
+        "to write them. No API key needed; set DECIMAL_API_KEY to see "
         "which skills your org already installed."
     ),
 )
@@ -66,8 +76,24 @@ if hasattr(mcp, "_mcp_server"):
     mcp._mcp_server.version = __version__
 
 
+async def _off_loop(func: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+    """Run a blocking registry call in a worker thread.
+
+    FastMCP calls a synchronous tool on the event loop itself. Over stdio that is one
+    user and does not matter; on the hosted server one slow registry request would hold
+    every other user's call until it returned.
+    """
+    return await anyio.to_thread.run_sync(functools.partial(func, *args, **kwargs))
+
+
+def _texts(parts: list[str]) -> list[TextContent]:
+    """Each part as its own text block, so a file's contents arrive unwrapped: no
+    fence or header in the block an agent writes to disk."""
+    return [TextContent(type="text", text=part) for part in parts]
+
+
 @mcp.tool()
-def search_skills(
+async def search_skills(
     query: str,
     category: Optional[str] = None,
     sort: str = "recommended",
@@ -82,11 +108,11 @@ def search_skills(
             efficiency | rating | recent.
         limit: Max results (1-50).
     """
-    return api.search_skills(query, category=category, sort=sort, limit=limit)
+    return await _off_loop(api.search_skills, query, category=category, sort=sort, limit=limit)
 
 
 @mcp.tool()
-def get_skill(slug: str) -> str:
+async def get_skill(slug: str) -> str:
     """Get one skill's full record: trust/safety-scan status, verified benchmark
     evidence (lift vs no-skill baseline), SkillScore, ratings, the SKILL.md body,
     and how to install it: its install name (the folder it installs into) and the
@@ -102,11 +128,11 @@ def get_skill(slug: str) -> str:
             (`owner/skill` -> `owner-skill`); for a plain un-namespaced name the
             two are identical. The skill's UUID `id` also works.
     """
-    return api.get_skill(slug)
+    return await _off_loop(api.get_skill, slug)
 
 
 @mcp.tool()
-def get_leaderboard(
+async def get_leaderboard(
     sort: str = "biggest_improvement",
     category: Optional[str] = None,
     window_days: int = 30,
@@ -116,14 +142,52 @@ def get_leaderboard(
 
     Args:
         sort: skill_score | biggest_improvement | efficiency | top_rated.
-        category: Optional category filter (uses the registry's ranked browse
-            view — the dedicated leaderboard endpoint is uncategorized).
+        category: Optional category filter: ranks inside that one category.
         window_days: Kept for older registries. Public stats are lifetime.
         limit: Max entries (1-50).
     """
-    return api.get_leaderboard(
-        sort=sort, category=category, window_days=window_days, limit=limit
+    return await _off_loop(
+        api.get_leaderboard, sort=sort, category=category, window_days=window_days, limit=limit
     )
+
+
+@mcp.tool()
+async def get_skill_files(slug: str, user_approved: bool = False) -> list[TextContent]:
+    """Install a skill by writing its files yourself: no shell or Python needed.
+
+    Returns the folder name, where to put it (`.claude/skills/<name>/` for Claude
+    Code, `.agents/skills/<name>/` for Cursor, Codex, Copilot and others), every
+    file's path, size, mode and sha256, and SKILL.md's exact text as a separate
+    block. Get each other file with get_skill_file. A blocked or withheld skill
+    returns no files.
+
+    Args:
+        slug: The skill's `url_slug` from search_skills (not its `name`).
+        user_approved: Leave false. A skill whose safety band is not `passed`
+            (`caution` or `unreviewed`) returns no files and asks you to check
+            with the user; set true only after the user has said yes.
+    """
+    return _texts(await _off_loop(api.get_skill_files, slug, user_approved=user_approved))
+
+
+@mcp.tool()
+async def get_skill_file(
+    slug: str, path: str, user_approved: bool = False, offset: int = 0
+) -> list[TextContent]:
+    """One of a skill's files, exactly as the registry serves it, after
+    get_skill_files listed it. The second text block is the file's contents:
+    write it to `<skills folder>/<install name>/<path>` unchanged.
+
+    Args:
+        slug: The skill's `url_slug`, as passed to get_skill_files.
+        path: A path from get_skill_files' list, e.g. `references/api.md`.
+        user_approved: The same value you passed to get_skill_files.
+        offset: For a file longer than one answer, the character to start
+            from; the answer says when there is more.
+    """
+    return _texts(await _off_loop(
+        api.get_skill_file, slug, path, user_approved=user_approved, offset=offset
+    ))
 
 
 USAGE = f"""\
@@ -138,6 +202,9 @@ Tools (all read-only, all against the public registry):
   get_skill         one skill's trust/scan status, benchmark evidence, body,
                     and its install command
   get_leaderboard   the ranked effectiveness leaderboard
+  get_skill_files   a skill's folder name, file list and SKILL.md, to install
+                    it by writing the files (no shell needed)
+  get_skill_file    one more of those files
 
 Environment:
   DECIMAL_API_KEY   Optional (dai_sk_...). Every tool works anonymously without
@@ -149,9 +216,61 @@ Add to Claude Code:
   claude mcp add decimalai -- uvx decimalai-mcp
 
 Options:
+  --http            Serve over Streamable HTTP instead of stdio (the hosted
+                    server): MCP at /mcp, a health check at /health. Listens
+                    on 0.0.0.0 and port $PORT (8080 if unset). Refuses to start
+                    with DECIMAL_API_KEY set: a shared server must not show one
+                    org's data to everyone.
   -h, --help        Show this message and exit.
   -V, --version     Show the version and exit.
 """
+
+#: What a person sees opening the hosted URL in a browser.
+HOSTED_PAGE = f"""\
+DecimalAI skills registry: MCP server (decimalai-mcp {__version__})
+
+This address is for AI apps, not browsers. Add it as an MCP server:
+
+  Claude Code:  claude mcp add --transport http decimalai https://mcp.decimal.ai/mcp
+  claude.ai:    Settings > Connectors > Add custom connector > https://mcp.decimal.ai/mcp
+  Others:       a "Streamable HTTP" server at https://mcp.decimal.ai/mcp
+
+Tools: search_skills, get_skill, get_leaderboard, get_skill_files, get_skill_file.
+No account or key needed. Docs: https://docs.decimal.ai/guides/use-skills-without-the-sdk
+"""
+
+
+def serve_http(host: str = "0.0.0.0", port: Optional[int] = None) -> None:
+    """Serve over Streamable HTTP: stateless JSON responses, so any instance can answer
+    any request and nothing is kept between calls."""
+    if os.environ.get("DECIMAL_API_KEY"):
+        print("decimalai-mcp: refusing to serve over HTTP with DECIMAL_API_KEY set. Every "
+              "caller would see that key's org data. Unset it.", file=sys.stderr)
+        raise SystemExit(2)
+    from mcp.server.transport_security import TransportSecuritySettings
+    from starlette.requests import Request
+    from starlette.responses import PlainTextResponse
+
+    api.set_hosted(True)
+    mcp.settings.host = host
+    mcp.settings.port = port if port is not None else int(os.environ.get("PORT", "8080"))
+    mcp.settings.stateless_http = True
+    mcp.settings.json_response = True
+    # The SDK turns on DNS-rebinding protection for a server bound to localhost, and
+    # that allows only localhost Host headers. It protects servers on a user's own
+    # machine; this one is public, read-only and holds no credentials.
+    mcp.settings.transport_security = TransportSecuritySettings(
+        enable_dns_rebinding_protection=False)
+
+    @mcp.custom_route("/health", methods=["GET"])
+    async def _health(_: Request) -> PlainTextResponse:
+        return PlainTextResponse("ok")
+
+    @mcp.custom_route("/", methods=["GET"])
+    async def _home(_: Request) -> PlainTextResponse:
+        return PlainTextResponse(HOSTED_PAGE)
+
+    mcp.run(transport="streamable-http")
 
 
 def main(argv: Optional[list[str]] = None) -> None:
@@ -174,6 +293,9 @@ def main(argv: Optional[list[str]] = None) -> None:
         return
     if args[0] in ("-V", "--version", "-v"):
         print(f"decimalai-mcp {__version__}")
+        return
+    if args == ["--http"]:
+        serve_http()
         return
     # Anything else is a typo. Say so instead of starting a server the caller did
     # not ask for — no launcher (README, smithery.yaml, claude mcp add) passes

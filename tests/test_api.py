@@ -481,7 +481,8 @@ class TestGetLeaderboard:
 
 class TestServerModule:
     def test_tools_registered(self):
-        """The FastMCP server exposes exactly the three read-only tools."""
+        """The FastMCP server exposes exactly its five read-only tools (two install
+        tools since 0.2.0, covered in test_install_tools.py)."""
         mcp_pkg = pytest.importorskip("mcp")  # noqa: F841 — skip if mcp absent
         from decimalai_mcp.server import mcp as server
 
@@ -489,7 +490,8 @@ class TestServerModule:
 
         tools = anyio.run(server.list_tools)
         names = {t.name for t in tools}
-        assert names == {"search_skills", "get_skill", "get_leaderboard"}
+        assert names == {"search_skills", "get_skill", "get_leaderboard",
+                         "get_skill_files", "get_skill_file"}
 
     def test_reports_our_version_not_the_sdks(self):
         """`initialize` must answer serverInfo with THIS package's version.

@@ -4,12 +4,14 @@ Kept separate from ``server.py`` so the logic is testable without the
 ``mcp`` package: every tool in ``server.py`` is a thin wrapper around a
 function in this module.
 
-All three tools read PUBLIC endpoints of the DecimalAI registry
+Every tool reads PUBLIC endpoints of the DecimalAI registry
 (verified against the platform backend, 2026-07-14):
 
   GET /api/v1/registry/skills          — browse/search (anonymous OK)
   GET /api/v1/registry/skills/{slug}   — detail incl. trust + benchmarks (anonymous OK)
   GET /api/v1/registry/leaderboard     — ranked leaderboard (anonymous OK)
+  GET /api/v1/registry/skills/{id}/bundle — a skill's files, for the two
+                                            install tools (anonymous OK)
 
 No API key is required. If ``DECIMAL_API_KEY`` is set, requests carry
 ``Authorization: Bearer …`` and the same endpoints enrich results with
@@ -24,8 +26,11 @@ public-registry surface. See README "Why no manifest-impact tool?".
 
 from __future__ import annotations
 
+import hashlib
 import os
+import re
 import shlex
+import time
 from typing import Any, Optional
 from urllib.parse import quote
 
@@ -40,6 +45,16 @@ _transport: Optional[httpx.BaseTransport] = None
 _LEADERBOARD_SORTS = {"skill_score", "biggest_improvement", "efficiency", "top_rated"}
 
 
+# Set by ``server.serve_http``. A hosted server answers many people at once, so it
+# must never send a key of its own: one org's `installed_as` would reach everyone.
+_hosted = False
+
+
+def set_hosted(hosted: bool) -> None:
+    global _hosted
+    _hosted = hosted
+
+
 def _base_url() -> str:
     return os.environ.get("DECIMAL_API_URL", DEFAULT_BASE_URL).rstrip("/")
 
@@ -47,8 +62,8 @@ def _base_url() -> str:
 def _headers() -> dict[str, str]:
     # Keep in step with __version__ / pyproject.toml on every release —
     # see the version table in RELEASING.md.
-    headers = {"User-Agent": "decimalai-mcp/0.1.5"}
-    api_key = os.environ.get("DECIMAL_API_KEY")
+    headers = {"User-Agent": "decimalai-mcp/0.2.0" + (" (hosted)" if _hosted else "")}
+    api_key = None if _hosted else os.environ.get("DECIMAL_API_KEY")
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
     return headers
@@ -437,3 +452,330 @@ def get_leaderboard(
     lines += ["", "Every axis is an earned place. How the axes rank and what evidence "
               "they need: https://docs.decimal.ai/guides/registry#how-effectiveness-is-computed."]
     return "\n".join(lines)
+
+
+# ── Install: the files an agent writes itself ──────────────────
+#
+# For an agent with no shell (Claude Desktop, claude.ai, a hosted agent), `decimalai
+# skills add` is out of reach, and `get_skill`'s body has no frontmatter and no
+# attachments. These two tools hand over the registry's exact files instead, with the
+# same checks the Claude Code plugin's /decimalai:install runs before it writes
+# anything (decimalai-claude-plugins, scripts/registry.py): blocked, withheld or
+# flagged skills get no files; any band but `passed` needs the user's yes; every path
+# stays inside the skill's folder; every file carries the sha256 it was checked against.
+#
+# Two tools, not one: Claude Code cuts an MCP result at about 25,000 tokens by default,
+# and playwright-cli's twelve files alone come to about 83 KB. So the first call returns
+# SKILL.md and the list, and each other file is one more call.
+
+#: Folder names every skill loader accepts (skillfmt.is_valid_install_name).
+_NAME_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
+_NAME_MAX = 64
+#: Within that alphabet, the YAML 1.1 scalars a loader would not read back as a string.
+_YAML_NOT_A_STRING = re.compile(
+    r"yes|no|true|false|on|off|null|0b[01]+|0[0-7]+|0|[1-9][0-9]*|0x[0-9a-f]+"
+    r"|[0-9]{4}-[0-9]{2}-[0-9]{2}")
+_ATTACHMENT_DIRS = ("scripts", "references", "templates", "assets")
+_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
+_SHA256_RE = re.compile(r"[0-9a-f]{64}")
+_MODES = {"0644": "0644", "644": "0644", "0755": "0755", "755": "0755"}
+_FORMATS = (1,)
+
+#: Characters of one file per call. Well under the ~25,000-token cut, with room for the
+#: header around it.
+CHUNK_CHARS = 60_000
+
+#: Both the record (for the trust gate) and the files are kept this long, so one install
+#: costs two registry requests rather than two per file. The registry's own bundle
+#: response is public for 300 s, so this serves nothing it would not.
+_CACHE_TTL_S = 300.0
+_CACHE_MAX = 64
+_cache: dict[tuple[str, str], tuple[float, Any]] = {}
+
+
+def _cached(kind: str, key: str, fetch):
+    now = time.monotonic()
+    hit = _cache.get((kind, key))
+    if hit and hit[0] > now:
+        return hit[1]
+    value = fetch()
+    if len(_cache) >= _CACHE_MAX:
+        for k in sorted(_cache, key=lambda k: _cache[k][0])[: _CACHE_MAX // 4]:
+            _cache.pop(k, None)
+    _cache[(kind, key)] = (now + _CACHE_TTL_S, value)
+    return value
+
+
+def clear_cache() -> None:
+    _cache.clear()
+
+
+class _Refused(Exception):
+    """A reason no file may be handed over. Its message is the tool's answer."""
+
+
+def _valid_install_name(name: Any) -> bool:
+    return (isinstance(name, str) and len(name) <= _NAME_MAX and bool(_NAME_RE.fullmatch(name))
+            and not _YAML_NOT_A_STRING.fullmatch(name))
+
+
+def _path_problem(path: Any) -> Optional[str]:
+    """Why a bundle path may not be written, or None (skillfmt rules F14 and F15)."""
+    if not isinstance(path, str) or not path:
+        return f"path {path!r} is not a non-empty string"
+    if any(seg.casefold() == "skill.md" for seg in path.replace("\\", "/").split("/")):
+        return f"{path!r} has a file or folder named SKILL.md, which would load as a second skill"
+    segments = path.split("/")
+    if "\\" in path or _CONTROL_RE.search(path):
+        return f"{path!r} contains a backslash or a control character"
+    if path.startswith("/"):
+        return f"{path!r} is absolute"
+    if any(seg in ("", ".", "..") for seg in segments):
+        return f"{path!r} has an empty, '.' or '..' segment"
+    if len(segments) < 2 or segments[0] not in _ATTACHMENT_DIRS:
+        return f"{path!r} is not under {', '.join(d + '/' for d in _ATTACHMENT_DIRS)}"
+    return None
+
+
+def _contract(message: str) -> _Refused:
+    return _Refused(f"Refused: the registry's files for this skill {message}. "
+                    "Nothing should be written; try again later, or install with "
+                    "`decimalai skills add`.")
+
+
+def _parse_bundle(doc: Any, skill_id: str) -> dict[str, Any]:
+    """The checked bundle: install_name, files (path, sha256, mode, content), notes."""
+    if not isinstance(doc, dict):
+        raise _contract("are not a JSON object")
+    name = doc.get("install_name")
+    if not _valid_install_name(name):
+        raise _contract(f"name a folder no skill loader accepts: {name!r}")
+    render = doc.get("render")
+    if not isinstance(render, dict):
+        raise _contract("have no `render`")
+    fmt = render.get("format")
+    if isinstance(fmt, bool) or fmt not in _FORMATS:
+        raise _contract(f"are format {fmt!r}; this server reads format 1 (update decimalai-mcp)")
+    if render.get("variant") != "foreign":
+        raise _contract(f"are the {render.get('variant')!r} rendering, not `foreign`")
+    if doc.get("skill_id") != skill_id:
+        raise _contract(f"belong to skill {doc.get('skill_id')!r}, not {skill_id!r}")
+    if not isinstance(doc.get("version_id"), str) or not doc.get("version_id"):
+        raise _contract("have no `version_id`")
+    rows = doc.get("files")
+    if not isinstance(rows, list):
+        raise _contract("have no `files` list")
+
+    files: list[dict[str, Any]] = []
+    for raw in rows:
+        if not isinstance(raw, dict):
+            raise _contract("have a `files` entry that is not an object")
+        path = raw.get("path")
+        if not isinstance(path, str) or not path:
+            raise _contract(f"have a file with no path: {path!r}")
+        declared = raw.get("sha256")
+        declared = declared.lower() if isinstance(declared, str) else ""
+        if not _SHA256_RE.fullmatch(declared):
+            raise _contract(f"declare {path!r} with sha256 {raw.get('sha256')!r}")
+        mode = _MODES.get(raw.get("mode")) if isinstance(raw.get("mode"), str) else None
+        if mode is None:
+            raise _contract(f"give {path!r} mode {raw.get('mode')!r}; a file is 0644 or 0755")
+        if raw.get("encoding") != "utf-8" or not isinstance(raw.get("content"), str):
+            raise _contract(f"serve {path!r} without utf-8 text content")
+        content = raw["content"]
+        try:
+            data = content.encode("utf-8")
+        except UnicodeEncodeError:
+            raise _contract(f"serve {path!r} as text that is not valid UTF-8") from None
+        if hashlib.sha256(data).hexdigest() != declared:
+            raise _Refused(f"Refused: {path!r} does not match the sha256 the registry declared "
+                           "for it. Nothing should be written; try again later.")
+        files.append({"path": path, "sha256": declared, "mode": mode,
+                      "size": len(data), "content": content})
+
+    count = sum(1 for f in files if f["path"] == "SKILL.md")
+    if count != 1:
+        raise _contract("have no SKILL.md" if count == 0 else "have SKILL.md twice")
+    seen: dict[str, str] = {}
+    for f in files:
+        if f["path"] == "SKILL.md":
+            continue
+        why = _path_problem(f["path"])
+        if why:
+            raise _contract(f"name a file they may not: {why}")
+        key = f["path"].casefold()
+        if key in seen:
+            raise _contract(f"have {seen[key]!r} and {f['path']!r}, one file on a "
+                            "case-insensitive disk")
+        seen[key] = f["path"]
+    for key, path in seen.items():
+        parts = key.split("/")
+        for i in range(1, len(parts)):
+            if "/".join(parts[:i]) in seen:
+                raise _contract(f"have {seen['/'.join(parts[:i])]!r} as a file and as the "
+                                f"folder of {path!r}")
+    skill_md = next(f for f in files if f["path"] == "SKILL.md")
+    if not skill_md["content"].startswith(f"---\nname: {name}\n"):
+        raise _contract(f"have a SKILL.md whose `name:` is not its folder name {name!r}")
+
+    # SKILL.md first, then the rest by path, as the registry orders them.
+    files.sort(key=lambda f: (f["path"] != "SKILL.md", f["path"]))
+    unavailable = [
+        f"{u.get('path', '?')} ({u.get('reason', 'not served')})"
+        for u in (doc.get("unavailable") or []) if isinstance(u, dict)
+    ]
+    notes = [n for n in (doc.get("policy_notes") or []) if isinstance(n, str)]
+    return {"install_name": name, "version_id": doc["version_id"], "files": files,
+            "unavailable": unavailable, "notes": notes}
+
+
+def _skill_record(slug: str) -> dict[str, Any]:
+    key = slug.strip()
+    if not key:
+        raise _Refused("No skill given. Pass the `url_slug` from search_skills.")
+
+    def fetch():
+        try:
+            return _get(f"/api/v1/registry/skills/{quote(key, safe='')}")
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code == 404:
+                raise _Refused(
+                    f"No public registry skill named {slug!r}. Try search_skills() first and "
+                    "pass the `url_slug` field, not `name`.") from None
+            raise
+
+    record = _cached("record", key, fetch)
+    if not isinstance(record, dict) or not isinstance(record.get("id"), str):
+        raise _Refused(f"The registry's record for {slug!r} has no id; nothing to install.")
+    return record
+
+
+def _gate(skill: dict[str, Any], slug: str, user_approved: bool) -> str:
+    """The skill's safety band once it may be installed; raises _Refused otherwise.
+
+    The same rule as `get_skill`'s install section (blocked, withheld or flagged: never),
+    plus the plugin's: any band other than `passed` needs the user's yes first.
+    """
+    if (skill.get("skill_safety") == "blocked" or skill.get("safety_status") == "flagged"
+            or skill.get("withheld") or skill.get("withheld_reason")):
+        raise _Refused(
+            f"{slug!r} can't be installed: the registry's safety review blocked or withheld it, "
+            f"or its safety scan is flagged and awaiting review. Its page says why: "
+            f"https://app.decimal.ai/skills/{skill.get('url_slug') or slug}")
+    band = skill.get("skill_safety") or "unreviewed"
+    if band != "passed" and not user_approved:
+        meaning = {"caution": "its safety review raised concerns",
+                   "unreviewed": "its safety review hasn't finished"}.get(band, f"its safety band is {band!r}")
+        raise _Refused(
+            f"{slug!r} is marked `{band}`: {meaning}. Ask the user whether to install it anyway, "
+            f"and show them its page: https://app.decimal.ai/skills/{skill.get('url_slug') or slug}. "
+            "Only if they say yes, call this tool again with user_approved=true.")
+    return band
+
+
+def _bundle(skill: dict[str, Any]) -> dict[str, Any]:
+    skill_id = skill["id"]
+
+    def fetch():
+        try:
+            doc = _get(f"/api/v1/registry/skills/{quote(skill_id, safe='')}/bundle",
+                       params={"formats": 1, "channel": "mcp", "purpose": "pull"})
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code == 410:
+                raise _Refused("The registry no longer serves this skill's files (it was "
+                               "blocked or withheld, or no version passed its safety scan).") from None
+            raise
+        return _parse_bundle(doc, skill_id)
+
+    return _cached("bundle", skill_id, fetch)
+
+
+def _destinations(name: str) -> list[str]:
+    return [
+        f"- Claude Code: `.claude/skills/{name}/`",
+        f"- Cursor, Codex, Copilot, Cline, Warp and other tools that read `.agents/skills/`: "
+        f"`.agents/skills/{name}/`",
+    ]
+
+
+def get_skill_files(slug: str, user_approved: bool = False) -> list[str]:
+    """[instructions, SKILL.md's exact text] for installing ``slug`` by hand.
+
+    Returns a one-item list when there is nothing to write: a refusal, or a question
+    for the user.
+    """
+    try:
+        skill = _skill_record(slug)
+        band = _gate(skill, slug, user_approved)
+        bundle = _bundle(skill)
+    except _Refused as exc:
+        return [str(exc)]
+    ref = skill.get("url_slug") or slug
+    name = bundle["install_name"]
+    files = bundle["files"]
+    skill_md = files[0]
+
+    lines = [f"# Install `{name}`", ""]
+    lines.append(f"Safety band: `{band}`" + ("" if band == "passed" else " (the user approved installing it)") + ".")
+    if skill.get("license") or skill.get("license_spdx"):
+        lines.append(f"License: {skill.get('license') or skill.get('license_spdx')}.")
+    lines += ["", f"Write these files into a folder named `{name}` in the project's skills folder:", ""]
+    lines += _destinations(name)
+    lines += ["", "| path | bytes | mode | sha256 |", "|---|---|---|---|"]
+    lines += [f"| `{f['path']}` | {f['size']} | {f['mode']} | `{f['sha256']}` |" for f in files]
+    lines.append("")
+    lines.append("Write each file exactly as served, as UTF-8. Give files marked 0755 execute "
+                 "permission. If you can, check each file's sha256 after writing it.")
+    if len(skill_md["content"]) <= CHUNK_CHARS:
+        lines.append("The next text block is SKILL.md's exact contents.")
+    else:
+        lines.append(f"SKILL.md is too long for one answer: get it with "
+                     f"`get_skill_file({ref!r}, 'SKILL.md')`.")
+    others = [f["path"] for f in files[1:]]
+    if others:
+        approved = ", user_approved=true" if band != "passed" else ""
+        lines.append(f"Get each other file with `get_skill_file({ref!r}, \"<path>\"{approved})`.")
+    if bundle["unavailable"]:
+        lines += ["", "Not served (the skill works without them, or says so): "
+                  + "; ".join(bundle["unavailable"])]
+    if bundle["notes"]:
+        lines += ["", "Notes from the registry: " + "; ".join(bundle["notes"])]
+    lines += ["", "When every file is written, start a new session so the tool finds the skill. "
+              "For a pinned install that can be updated later, use `decimalai skills add "
+              f"{shlex.quote(ref)}` instead."]
+    out = ["\n".join(lines)]
+    if len(skill_md["content"]) <= CHUNK_CHARS:
+        out.append(skill_md["content"])
+    return out
+
+
+def get_skill_file(slug: str, path: str, user_approved: bool = False, offset: int = 0) -> list[str]:
+    """[header, the exact text of one file] — or one part of it for a very long file."""
+    try:
+        skill = _skill_record(slug)
+        _gate(skill, slug, user_approved)
+        bundle = _bundle(skill)
+    except _Refused as exc:
+        return [str(exc)]
+    match = next((f for f in bundle["files"] if f["path"] == path), None)
+    if match is None:
+        listed = ", ".join(f"`{f['path']}`" for f in bundle["files"])
+        return [f"{slug!r} has no file {path!r}. Its files: {listed}."]
+    content = match["content"]
+    start = max(0, int(offset))
+    if start >= len(content) and content:
+        return [f"offset {start} is past the end of {path!r} ({len(content)} characters)."]
+    part = content[start:start + CHUNK_CHARS]
+    target = f"{bundle['install_name']}/{path}"
+    header = [f"`{target}` — {match['size']} bytes, mode {match['mode']}, sha256 `{match['sha256']}`."]
+    if len(content) <= CHUNK_CHARS:
+        header.append("The next text block is the file's exact contents.")
+    else:
+        end = start + len(part)
+        header.append(f"The next text block is characters {start}–{end - 1} of {len(content)}. "
+                      "Append the parts in order with nothing between them.")
+        if end < len(content):
+            header.append(f"Then call again with offset={end} for the next part.")
+        else:
+            header.append("This is the last part.")
+    return [" ".join(header), part]
