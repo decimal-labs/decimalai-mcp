@@ -26,7 +26,14 @@ classifiers = [
 
 dependencies = [
     # Official MCP Python SDK. Written against the FastMCP interface
-    # (`mcp.server.fastmcp.FastMCP`), stable since mcp 1.2.0.
+    # (`mcp.server.fastmcp.FastMCP`).
+    #
+    # The 1.22.0 floor is measured, not a guess (2026-11-28): with today's pydantic,
+    # every mcp before 1.22.0 fails to import FastMCP's tool machinery
+    # (`cannot import name 'eval_type_backport' from pydantic._internal._typing_extra`),
+    # so the server cannot start at all. 1.22.0 through 1.30.0 pass the whole suite,
+    # including `--http` (stateless Streamable HTTP, custom routes, TransportSecuritySettings).
+    # The old 1.2.0 floor looked fine in CI only because those server tests skipped.
     #
     # The `<2` cap is LOAD-BEARING, not precautionary — verified 2026-07-31:
     # mcp 2.0.0 REMOVED the module outright. Under mcp 2.0.0,
@@ -34,7 +41,7 @@ dependencies = [
     # ModuleNotFoundError: No module named 'mcp.server.fastmcp',
     # and decimalai_mcp.server fails at import. Do not widen this cap without
     # porting server.py to the 2.x server API first.
-    "mcp>=1.2.0,<2",
+    "mcp>=1.22.0,<2",
     # Same floor as decimalai-python: 0.28.1 is the modern
     # httpx line; MockTransport + BaseTransport used by the tests exist
     # well before it, so the floor is driven by co-installability.

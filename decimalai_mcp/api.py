@@ -577,7 +577,8 @@ def _parse_bundle(doc: Any, skill_id: str) -> dict[str, Any]:
         declared = declared.lower() if isinstance(declared, str) else ""
         if not _SHA256_RE.fullmatch(declared):
             raise _contract(f"declare {path!r} with sha256 {raw.get('sha256')!r}")
-        mode = _MODES.get(raw.get("mode")) if isinstance(raw.get("mode"), str) else None
+        raw_mode = raw.get("mode")
+        mode = _MODES.get(raw_mode) if isinstance(raw_mode, str) else None
         if mode is None:
             raise _contract(f"give {path!r} mode {raw.get('mode')!r}; a file is 0644 or 0755")
         if raw.get("encoding") != "utf-8" or not isinstance(raw.get("content"), str):
