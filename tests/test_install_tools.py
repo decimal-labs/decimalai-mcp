@@ -351,7 +351,9 @@ class TestServeHttp:
                    "host": "mcp.decimal.ai"}
         with TestClient(app) as client:
             assert client.get("/health").text == "ok"
-            assert "claude mcp add --transport http" in client.get("/").text
+            home = client.get("/", headers={"host": "mcp.example.org"}).text
+            # The page names the address it was reached at, whoever runs the server.
+            assert "claude mcp add --transport http decimalai http://mcp.example.org/mcp" in home
             init = client.post("/mcp", headers=headers, content=json.dumps({
                 "jsonrpc": "2.0", "id": 1, "method": "initialize",
                 "params": {"protocolVersion": "2025-06-18", "capabilities": {},

@@ -10,7 +10,7 @@ Code)::
     decimalai-mcp
     # or: python -m decimalai_mcp.server
 
-Or as a hosted server over Streamable HTTP (what https://mcp.decimal.ai/mcp runs)::
+Or as a server over Streamable HTTP, for apps that add a server by URL::
 
     decimalai-mcp --http            # 0.0.0.0, port $PORT or 8080, MCP at /mcp
 """
@@ -225,15 +225,17 @@ Options:
   -V, --version     Show the version and exit.
 """
 
-#: What a person sees opening the hosted URL in a browser.
-HOSTED_PAGE = f"""\
+def hosted_page(mcp_url: str) -> str:
+    """What a person sees opening the server's address in a browser: how to add the
+    address they reached it at, whoever runs it."""
+    return f"""\
 DecimalAI skills registry: MCP server (decimalai-mcp {__version__})
 
 This address is for AI apps, not browsers. Add it as an MCP server:
 
-  Claude Code:  claude mcp add --transport http decimalai https://mcp.decimal.ai/mcp
-  claude.ai:    Settings > Connectors > Add custom connector > https://mcp.decimal.ai/mcp
-  Others:       a "Streamable HTTP" server at https://mcp.decimal.ai/mcp
+  Claude Code:  claude mcp add --transport http decimalai {mcp_url}
+  claude.ai:    Settings > Connectors > Add custom connector > {mcp_url}
+  Others:       a "Streamable HTTP" server at {mcp_url}
 
 Tools: search_skills, get_skill, get_leaderboard, get_skill_files, get_skill_file.
 No account or key needed. Docs: https://docs.decimal.ai/guides/use-skills-without-the-sdk
@@ -267,8 +269,8 @@ def serve_http(host: str = "0.0.0.0", port: Optional[int] = None) -> None:
         return PlainTextResponse("ok")
 
     @mcp.custom_route("/", methods=["GET"])
-    async def _home(_: Request) -> PlainTextResponse:
-        return PlainTextResponse(HOSTED_PAGE)
+    async def _home(request: Request) -> PlainTextResponse:
+        return PlainTextResponse(hosted_page(str(request.base_url).rstrip("/") + "/mcp"))
 
     mcp.run(transport="streamable-http")
 

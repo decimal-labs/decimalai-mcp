@@ -12,7 +12,7 @@ MCP server for the [DecimalAI](https://decimal.ai) skills registry — the regis
 
 <!-- mcp-name: ai.decimal/registry -->
 
-Gives any MCP client (claude.ai, ChatGPT, Claude Desktop, Claude Code, Cursor, …) five read-only tools:
+Gives any MCP client (Claude Desktop, Claude Code, Cursor, …) five read-only tools:
 
 | Tool | What it does |
 |---|---|
@@ -25,17 +25,6 @@ Gives any MCP client (claude.ai, ChatGPT, Claude Desktop, Claude Code, Cursor, �
 The two install tools run the same checks as the Claude Code plugin's `/decimalai:install`: a blocked or withheld skill gets no files; a skill whose safety band isn't `passed` (`caution`, `unreviewed`) gets none until the agent has asked you and passes `user_approved=true`; every path stays inside the skill's folder; every file comes with the sha256 it was checked against. One install fetches the skill's files from the registry once.
 
 **No API key required** — every tool reads public registry endpoints. If you set `DECIMAL_API_KEY` (from [app.decimal.ai/settings](https://app.decimal.ai/settings)), the same tools additionally show which skills your org has already installed (`installed_as`).
-
-## Hosted: add it by URL, nothing to install
-
-`https://mcp.decimal.ai/mcp` runs this server for anyone (Streamable HTTP, no account, no key):
-
-```bash
-# Claude Code
-claude mcp add --transport http decimalai https://mcp.decimal.ai/mcp
-```
-
-In claude.ai: Settings → Connectors → Add custom connector, and paste the URL. Any other client: a Streamable HTTP server at that URL. The hosted server is anonymous only, so it never shows `installed_as`.
 
 ## Install
 
@@ -82,13 +71,13 @@ Omit the `env` block entirely for anonymous read-only access.
 | `DECIMAL_API_KEY` | *(unset)* | Optional. Unlocks per-org enrichment (e.g. `installed_as`) on the same public endpoints. |
 | `DECIMAL_API_URL` | `https://api.decimal.ai` | Point at a self-hosted / local backend. |
 
-## Running your own hosted copy
+## Running it over HTTP
 
 ```bash
 decimalai-mcp --http     # Streamable HTTP at http://0.0.0.0:$PORT/mcp (8080 if PORT is unset), /health for probes
 ```
 
-It answers statelessly with JSON, so any number of instances can serve one URL. It refuses to start with `DECIMAL_API_KEY` set: a shared server would show that key's org data to every caller.
+Apps that add a server by URL (claude.ai connectors, ChatGPT) can then reach your copy. It answers statelessly with JSON, so any number of instances can serve one URL. It refuses to start with `DECIMAL_API_KEY` set: a shared server would show that key's org data to every caller.
 
 ## Why no `check_manifest_impact` tool?
 
