@@ -12,6 +12,11 @@ MCP server for the [DecimalAI](https://decimal.ai) skills registry — the regis
 
 <!-- mcp-name: ai.decimal/registry -->
 
+For the separate, directory-compatible, metadata-only HTTP connector design
+and Server Card, see [DIRECTORY_CONNECTOR.md](DIRECTORY_CONNECTOR.md).
+It is a distinct server and does not expose the tools below that return skill
+instructions or installation files.
+
 Gives any MCP client (Claude Desktop, Claude Code, Cursor, …) five read-only tools:
 
 | Tool | What it does |

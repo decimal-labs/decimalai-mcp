@@ -1,0 +1,12 @@
+# Directory connector only; the installer process is not started.
+FROM python:3.12-slim
+WORKDIR /app
+RUN pip install --no-cache-dir uv==0.11.6
+COPY pyproject.toml uv.lock README.md LICENSE ./
+COPY decimalai_mcp ./decimalai_mcp
+RUN uv sync --frozen --no-dev --no-editable
+ENV PATH="/app/.venv/bin:${PATH}" PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+RUN useradd --system --uid 10001 --no-create-home mcp
+USER 10001
+EXPOSE 8080
+CMD ["python", "-m", "decimalai_mcp.directory_server"]
