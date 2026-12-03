@@ -30,9 +30,18 @@ git -C "$repo" archive "$revision" pyproject.toml uv.lock README.md LICENSE Dock
   tar -xf - -C "$staging"
 mv "$staging/Dockerfile.directory" "$staging/Dockerfile"
 
-# This service needs no access to application data or secrets. The dedicated
-# service account must exist; do not fall back to a privileged default identity.
-gcloud iam service-accounts describe "$runtime_sa" --project "$project" >/dev/null
+# This service needs no access to application data or secrets. Create a
+# dedicated identity if absent, without adding project IAM grants. Fail on
+# listing errors rather than interpreting a failed auth request as absence.
+existing_sa="$(gcloud iam service-accounts list --project "$project" \
+  --filter="email=$runtime_sa" --format='value(email)')"
+if [[ -z "$existing_sa" ]]; then
+  gcloud iam service-accounts create decimalai-registry-mcp \
+    --project "$project" --display-name="DecimalAI public registry evidence"
+elif [[ "$existing_sa" != "$runtime_sa" ]]; then
+  echo "Unexpected service account list result; stopping." >&2
+  exit 1
+fi
 gcloud run deploy "$service" --project "$project" --region "$region" \
   --source "$staging" --service-account "$runtime_sa" --allow-unauthenticated \
   --min-instances 0 --max-instances 3 --cpu 1 --memory 512Mi \

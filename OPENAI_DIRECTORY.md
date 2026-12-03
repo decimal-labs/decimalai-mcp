@@ -21,11 +21,11 @@ terms links, release notes and business contact. Publisher name: DecimalAI LLC
 ## Deploy and test
 
 1. Land the task via the normal worktree gate.
-2. In the configured DecimalAI GCP project, create the dedicated service account
-   `decimalai-registry-mcp` if absent, with no project data/secret grants.
-   From the landed MCP repository run
+2. From the landed MCP repository run
    `direnv exec . bash scripts/deploy_directory_mcp.sh`.
-   This creates or updates only the dedicated Cloud Run service, with zero
+   The script creates the dedicated service account if absent, without
+   adding project data/secret grants. It creates or updates only the dedicated
+   Cloud Run service, with zero
    minimum and three maximum instances; no changes to the existing installer
    or main API.
 3. In Cloud Run custom domain mappings, map registry-mcp.decimal.ai to the
