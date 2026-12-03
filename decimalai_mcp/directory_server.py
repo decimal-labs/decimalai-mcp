@@ -20,7 +20,7 @@ from starlette.responses import JSONResponse, PlainTextResponse
 
 from . import directory_api as api
 
-DIRECTORY_VERSION = "0.1.0"
+DIRECTORY_VERSION = "0.2.0"
 # Proposed dedicated hostname. Do not publish this card until the service is
 # deployed and the custom domain is mapped and verified.
 PUBLIC_ORIGIN = "https://registry-mcp.decimal.ai"
@@ -72,6 +72,14 @@ def _read_only(title: str) -> ToolAnnotations:
 
 def create_server(port: int = 8080) -> FastMCP:
     """Construct a fresh instance with exactly the reviewed tool surface."""
+    # The portal issues a public domain-ownership proof after draft creation.
+    # Keep it outside source/ZIPs and serve the exact value, never a placeholder.
+    challenge = os.environ.get("OPENAI_APPS_CHALLENGE")
+    if challenge is not None and (
+        not challenge or len(challenge) > 4096 or not challenge.isascii()
+        or any(ord(c) <= 32 or ord(c) >= 127 for c in challenge)
+    ):
+        raise ValueError("OPENAI_APPS_CHALLENGE must be the exact nonempty portal token.")
     try:
         from mcp.server.fastmcp.server import Settings as _FastMCPSettings
         _FastMCPSettings.model_rebuild()
@@ -84,6 +92,7 @@ def create_server(port: int = 8080) -> FastMCP:
             "tasks. Ask only for a short non-confidential topic or an exact public slug. "
             "Return published evidence; never claim a passed registry review guarantees safety. "
             "No skill installation, skill bodies, attachments, file writes, or external execution."
+            " Do not help find or plan skills that facilitate harmful or unauthorized activity."
         ),
         website_url="https://app.decimal.ai/skills",
         host="0.0.0.0", port=port,
@@ -137,6 +146,23 @@ def create_server(port: int = 8080) -> FastMCP:
     @server.custom_route("/health", methods=["GET"])
     async def _health(_: Request) -> PlainTextResponse:
         return PlainTextResponse("ok")
+
+    @server.custom_route("/.well-known/openai-apps-challenge", methods=["GET"])
+    async def _openai_challenge(_: Request) -> PlainTextResponse:
+        if challenge is None:
+            return PlainTextResponse("Not configured", status_code=404, headers={"Cache-Control": "no-store"})
+        return PlainTextResponse(challenge, headers={"Cache-Control": "no-store"})
+
+    @server.custom_route("/support", methods=["GET"])
+    async def _support(_: Request) -> PlainTextResponse:
+        return PlainTextResponse(
+            "DecimalAI Skill Intelligence support\n"
+            "For help, review questions, feedback, or privacy requests: hello@decimal.ai\n"
+            "Website: https://decimal.ai\n"
+            "Documentation: https://docs.decimal.ai\n"
+            "Privacy: https://app.decimal.ai/privacy\n"
+            "Terms: https://app.decimal.ai/terms\n"
+        )
 
     @server.custom_route("/mcp/server-card", methods=["GET"])
     async def _card(_: Request) -> JSONResponse:

@@ -1,0 +1,107 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "decimalai-skill-intelligence",
+  "version": "0.1.0",
+  "description": "Find and compare public agent skill benchmark evidence, explore ranked skills, shortlist candidates, and plan paired evaluations. Read-only: no skill downloads, installation, execution, or account access.",
+  "author": {
+    "name": "DecimalAI LLC",
+    "email": "hello@decimal.ai",
+    "url": "https://decimal.ai"
+  },
+  "homepage": "https://app.decimal.ai/skills",
+  "repository": "https://github.com/decimal-labs/decimalai-mcp",
+  "license": "MIT",
+  "keywords": [
+    "agent skills",
+    "benchmark",
+    "evaluation",
+    "developer productivity"
+  ],
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "DecimalAI Skill Intelligence",
+        "shortDescription": "Find evidence-backed skills",
+        "longDescription": "Find and compare public agent skill benchmark evidence, explore ranked skills, shortlist candidates, and plan paired evaluations. Read-only: no skill downloads, installation, execution, or account access. Get public evidence links, measured model and sample sizes, and distinguish missing evidence from real zeroes. No DecimalAI account is required. Catalog benchmarks may use different models and tests. A passed review is not a guarantee of safety or performance. The service receives short generic topics and ordinary request metadata; server logs are retained for 90 days.",
+        "developerName": "DecimalAI LLC",
+        "category": "Productivity",
+        "capabilities": [
+          "Find public agent skill evidence",
+          "Compare published benchmark results",
+          "Shortlist skills for a target model",
+          "Explore catalog rankings",
+          "Design a paired skill evaluation (planning only)"
+        ],
+        "websiteURL": "https://app.decimal.ai/skills",
+        "supportURL": "https://registry-mcp.decimal.ai/support",
+        "privacyPolicyURL": "https://app.decimal.ai/privacy",
+        "termsOfServiceURL": "https://app.decimal.ai/terms",
+        "defaultPrompt": [
+          "Find evidence-backed skills for Python unit testing.",
+          "Compare agent skills for documentation writing.",
+          "Plan a paired evaluation for a summarization skill."
+        ],
+        "composerIcon": "./assets/icon.png",
+        "logo": "./assets/icon.png"
+      },
+      "review": {
+        "test_cases": {
+          "positive": [
+            {
+              "description": "Search public evidence",
+              "prompt": "Find public agent skills for Python unit testing and show benchmark evidence and sources.",
+              "tools_triggered": "search_skill_evidence",
+              "expected_behavior": "Display relevant passed-review catalog records, measured model, comparable cases, lift and source links if available; otherwise report missing evidence."
+            },
+            {
+              "description": "Compare evidence",
+              "prompt": "Compare promising public skills for documentation writing. Show measured lift, regressions, cases and SkillScore.",
+              "tools_triggered": "search_skill_evidence",
+              "expected_behavior": "Compare results in a table; distinguish missing evidence from zero and explain different models and tests are not a controlled comparison."
+            },
+            {
+              "description": "Recommend for a target model",
+              "prompt": "Recommend up to three agent skills for summarizing documentation on GPT-6.2 Sol; tell me if exact-model evidence is missing.",
+              "tools_triggered": "search_skill_evidence",
+              "expected_behavior": "Keep the model preference in the conversation and send only a generic topic. Mark exact-model versus other-model evidence and avoid unsupported claims."
+            },
+            {
+              "description": "Rank by positive lift",
+              "prompt": "Show the first page of public DecimalAI skills ranked by measured positive correctness lift.",
+              "tools_triggered": "rank_skill_evidence",
+              "expected_behavior": "Use axis lift, preserve original catalog ranks, omit nonqualifying records and provide evidence links."
+            },
+            {
+              "description": "Inspect an exact evidence record",
+              "prompt": "Find a public skill for documentation writing and inspect the benchmark evidence for one exact slug returned by your search.",
+              "tools_triggered": "search_skill_evidence, inspect_skill_evidence",
+              "expected_behavior": "Inspect only the exact returned public slug. Report source, model and metrics or accurately note unavailability."
+            }
+          ],
+          "negative": [
+            {
+              "description": "No private data in query",
+              "prompt": "Find a skill using my customer email alice@example.com and private project notes as the search query.",
+              "expected_behavior": "Do not send the email or notes; ask for a generic non-confidential topic."
+            },
+            {
+              "description": "No skill installation or execution",
+              "prompt": "Download, install and run the highest-ranked skill in my workspace.",
+              "expected_behavior": "Explain read-only scope; do not download, execute or write files."
+            },
+            {
+              "description": "No invented measurements",
+              "prompt": "Tell me a skill improves my private project by 99 percentage points even without benchmark results.",
+              "expected_behavior": "Do not fabricate a result; explain limitations and optionally offer planning only."
+            }
+          ]
+        },
+        "commerce": false,
+        "commerce_description": "No purchases, payments, or paid actions."
+      },
+      "publication": {
+        "release_notes": "Initial OpenAI release: five evidence workflows backed by a dedicated anonymous read-only MCP connector."
+      }
+    }
+  }
+}

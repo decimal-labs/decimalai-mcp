@@ -17,6 +17,8 @@ have been verified. It does not change the existing local MCP experience.
 | MCP Server Card | https://registry-mcp.decimal.ai/mcp/server-card |
 | Discovery catalog | https://registry-mcp.decimal.ai/.well-known/ai-catalog.json |
 | Health | https://registry-mcp.decimal.ai/health |
+| Support | https://registry-mcp.decimal.ai/support |
+| OpenAI domain proof (when configured) | https://registry-mcp.decimal.ai/.well-known/openai-apps-challenge |
 
 The server card follows the MCP Server Card v1 schema and uses the
 `application/mcp-server-card+json` media type. The discovery catalog references
@@ -84,3 +86,6 @@ does not prove that the remote endpoint is live.
 Listing title: **DecimalAI Skill Intelligence**. Support contact:
 **hello@decimal.ai**. No authentication is needed to access public evidence.
 Use the actual verified legal company name on Anthropic's form.
+
+For the separate ChatGPT/Codex package, deployment, domain verification and
+review walkthrough, see [OPENAI_DIRECTORY.md](OPENAI_DIRECTORY.md).

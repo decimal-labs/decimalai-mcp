@@ -211,6 +211,8 @@ def test_real_mcp_http_tool_contract_and_discovery_routes(mock_catalog):
             assert tool["title"]
             assert tool["annotations"]["readOnlyHint"] is True
             assert tool["annotations"]["destructiveHint"] is False
+            assert tool["annotations"]["openWorldHint"] is True
+            assert tool["annotations"]["idempotentHint"] is True
             assert tool.get("outputSchema")
         call = client.post("/mcp", headers=headers, json={
             "jsonrpc": "2.0", "id": 3, "method": "tools/call",
@@ -220,3 +222,65 @@ def test_real_mcp_http_tool_contract_and_discovery_routes(mock_catalog):
         result = call.json()["result"]
         assert not result.get("isError"), json.dumps(result)
         assert result["structuredContent"]["items"][0]["slug"] == "python-testing"
+
+
+def test_openai_domain_challenge_and_support(monkeypatch):
+    from starlette.testclient import TestClient
+    from decimalai_mcp import directory_server as srv
+
+    monkeypatch.delenv("OPENAI_APPS_CHALLENGE", raising=False)
+    with TestClient(srv.create_server().streamable_http_app(), base_url=srv.PUBLIC_ORIGIN) as client:
+        assert client.get("/.well-known/openai-apps-challenge").status_code == 404
+        support = client.get("/support")
+        assert support.status_code == 200
+        assert "hello@decimal.ai" in support.text
+        assert "https://app.decimal.ai/privacy" in support.text
+    monkeypatch.setenv("OPENAI_APPS_CHALLENGE", "test-challenge-token_123")
+    with TestClient(srv.create_server().streamable_http_app(), base_url=srv.PUBLIC_ORIGIN) as client:
+        challenge = client.get("/.well-known/openai-apps-challenge")
+        assert challenge.content == b"test-challenge-token_123"
+        assert challenge.headers["content-type"].startswith("text/plain")
+        assert challenge.headers["cache-control"] == "no-store"
+    monkeypatch.setenv("OPENAI_APPS_CHALLENGE", "invalid\nvalue")
+    with pytest.raises(ValueError, match="exact nonempty portal token"):
+        srv.create_server()
+
+
+def test_official_mcp_client_all_tools(mock_catalog):
+    """Exercise the real SDK client over HTTP and schema-valid structured results."""
+    import anyio
+    import jsonschema
+    from mcp import ClientSession
+    from mcp.client.streamable_http import streamable_http_client
+    from decimalai_mcp import directory_server as srv
+
+    upstream = mock_catalog([item()])
+    app = srv.create_server().streamable_http_app()
+
+    async def exercise():
+        async with app.router.lifespan_context(app):
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url=srv.PUBLIC_ORIGIN
+            ) as http:
+                async with streamable_http_client(srv.PUBLIC_ENDPOINT, http_client=http) as (read, write, _):
+                    async with ClientSession(read, write) as session:
+                        initialized = await session.initialize()
+                        assert initialized.serverInfo.version == srv.DIRECTORY_VERSION
+                        tools = {tool.name: tool for tool in (await session.list_tools()).tools}
+                        cases = {
+                            "search_skill_evidence": {"topic": "python testing"},
+                            "inspect_skill_evidence": {"slug": "python-testing"},
+                            "rank_skill_evidence": {"axis": "lift"},
+                        }
+                        assert set(tools) == set(cases)
+                        for name, args in cases.items():
+                            result = await session.call_tool(name, args)
+                            assert not result.isError, result
+                            assert result.structuredContent["items"][0]["slug"] == "python-testing"
+                            jsonschema.validate(result.structuredContent, tools[name].outputSchema)
+                        invalid = await session.call_tool("search_skill_evidence", {"topic": "alice@example.com"})
+                        assert invalid.isError
+                        unknown = await session.call_tool("install_skill", {"slug": "python-testing"})
+                        assert unknown.isError
+    anyio.run(exercise)
+    assert len(upstream) == 3
