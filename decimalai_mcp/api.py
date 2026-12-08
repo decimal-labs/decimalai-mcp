@@ -30,6 +30,7 @@ import hashlib
 import os
 import re
 import shlex
+import threading
 import time
 from typing import Any, Optional
 from urllib.parse import quote
@@ -56,14 +57,24 @@ def set_hosted(hosted: bool) -> None:
 
 
 def _base_url() -> str:
-    return os.environ.get("DECIMAL_API_URL", DEFAULT_BASE_URL).rstrip("/")
+    url = (
+        os.environ.get("DECIMAL_API_URL", "").strip()
+        or os.environ.get("DECIMAL_BASE_URL", "").strip()
+        or os.environ.get("DECIMALAI_BASE_URL", "").strip()
+        or DEFAULT_BASE_URL
+    )
+    return url.rstrip("/")
 
 
 def _headers() -> dict[str, str]:
     # Keep in step with __version__ / pyproject.toml on every release —
     # see the version table in RELEASING.md.
     headers = {"User-Agent": "decimalai-mcp/0.2.0" + (" (hosted)" if _hosted else "")}
-    api_key = None if _hosted else os.environ.get("DECIMAL_API_KEY")
+    api_key = None if _hosted else (
+        os.environ.get("DECIMAL_API_KEY", "").strip()
+        or os.environ.get("DECIMALAI_API_KEY", "").strip()
+        or None
+    )
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
     return headers
@@ -490,24 +501,29 @@ CHUNK_CHARS = 60_000
 #: response is public for 300 s, so this serves nothing it would not.
 _CACHE_TTL_S = 300.0
 _CACHE_MAX = 64
+_cache_lock = threading.Lock()
 _cache: dict[tuple[str, str], tuple[float, Any]] = {}
 
 
 def _cached(kind: str, key: str, fetch):
     now = time.monotonic()
-    hit = _cache.get((kind, key))
-    if hit and hit[0] > now:
-        return hit[1]
+    with _cache_lock:
+        hit = _cache.get((kind, key))
+        if hit and hit[0] > now:
+            return hit[1]
     value = fetch()
-    if len(_cache) >= _CACHE_MAX:
-        for k in sorted(_cache, key=lambda k: _cache[k][0])[: _CACHE_MAX // 4]:
-            _cache.pop(k, None)
-    _cache[(kind, key)] = (now + _CACHE_TTL_S, value)
+    with _cache_lock:
+        now = time.monotonic()
+        if len(_cache) >= _CACHE_MAX:
+            for k in sorted(_cache, key=lambda k: _cache[k][0])[: _CACHE_MAX // 4]:
+                _cache.pop(k, None)
+        _cache[(kind, key)] = (now + _CACHE_TTL_S, value)
     return value
 
 
 def clear_cache() -> None:
-    _cache.clear()
+    with _cache_lock:
+        _cache.clear()
 
 
 class _Refused(Exception):

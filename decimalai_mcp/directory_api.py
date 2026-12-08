@@ -21,8 +21,9 @@ CATALOG_PATH = "/api/v1/registry/skills"
 EVIDENCE_URL = "https://app.decimal.ai/skills/"
 MAX_BYTES = 2 * 1024 * 1024
 MAX_RESULTS = 8
+_INSPECT_SCAN_LIMIT = 50
 COUNTS_SINCE = dt.date(2026, 8, 1)
-TOPIC = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._-]{1,99}", re.ASCII)
+TOPIC = re.compile(r"[A-Za-z0-9][A-Za-z0-9 .+_#/-]{1,99}", re.ASCII)
 SLUG = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,199}", re.ASCII)
 CATEGORY = re.compile(r"[a-z0-9][a-z0-9-]{0,63}", re.ASCII)
 MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/:-]{0,99}", re.ASCII)
@@ -240,9 +241,9 @@ def ranked(axis: Axis = "quality", category: str | None = None, limit: int = MAX
 
 def inspect_skill(slug: str) -> EvidencePage:
     """Exact public slug lookup using the metadata-only LIST route."""
-    if _match(slug, SLUG) is None or not 2 <= len(slug) <= 100:
+    if _match(slug, SLUG) is None:
         raise CatalogError("Use the exact public skill slug from search.")
-    params = {"q": slug, "sort": "recommended", "limit": MAX_RESULTS,
+    params = {"q": slug, "sort": "recommended", "limit": _INSPECT_SCAN_LIMIT,
               "view": "grid", "include_unsafe": "false"}
-    rows = [row for row in _rows(params, MAX_RESULTS) if row.slug == slug]
-    return EvidencePage(items=rows)
+    rows = [row for row in _rows(params, _INSPECT_SCAN_LIMIT) if row.slug == slug]
+    return EvidencePage(items=rows[:1])
