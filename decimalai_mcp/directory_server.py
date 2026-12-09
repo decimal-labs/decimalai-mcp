@@ -18,9 +18,9 @@ from mcp.types import ToolAnnotations
 from starlette.requests import Request
 from starlette.responses import JSONResponse, PlainTextResponse
 
-from . import directory_api as api
+from . import __version__, directory_api as api
 
-DIRECTORY_VERSION = "0.2.0"
+DIRECTORY_VERSION = __version__
 # Proposed dedicated hostname. Do not publish this card until the service is
 # deployed and the custom domain is mapped and verified.
 PUBLIC_ORIGIN = "https://registry-mcp.decimal.ai"
