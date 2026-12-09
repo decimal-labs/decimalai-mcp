@@ -16,6 +16,8 @@ from typing import Any, Literal
 import httpx
 from pydantic import BaseModel
 
+from . import __version__
+
 CATALOG_URL = "https://api.decimal.ai"
 CATALOG_PATH = "/api/v1/registry/skills"
 EVIDENCE_URL = "https://app.decimal.ai/skills/"
@@ -71,7 +73,7 @@ class EvidencePage(BaseModel):
 
 
 def _read(params: dict[str, Any]) -> list:
-    headers = {"Accept": "application/json", "User-Agent": "decimalai-directory-mcp/0.1.0"}
+    headers = {"Accept": "application/json", "User-Agent": f"decimalai-directory-mcp/{__version__}"}
     try:
         with httpx.Client(
             base_url=CATALOG_URL, timeout=15, headers=headers,

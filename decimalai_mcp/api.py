@@ -28,6 +28,8 @@ from __future__ import annotations
 
 import hashlib
 import os
+
+from . import __version__
 import re
 import shlex
 import threading
@@ -69,7 +71,7 @@ def _base_url() -> str:
 def _headers() -> dict[str, str]:
     # Keep in step with __version__ / pyproject.toml on every release —
     # see the version table in RELEASING.md.
-    headers = {"User-Agent": "decimalai-mcp/0.2.0" + (" (hosted)" if _hosted else "")}
+    headers = {"User-Agent": f"decimalai-mcp/{__version__}" + (" (hosted)" if _hosted else "")}
     api_key = None if _hosted else (
         os.environ.get("DECIMAL_API_KEY", "").strip()
         or os.environ.get("DECIMALAI_API_KEY", "").strip()

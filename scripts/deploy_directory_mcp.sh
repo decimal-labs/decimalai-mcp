@@ -38,6 +38,19 @@ existing_sa="$(gcloud iam service-accounts list --project "$project" \
 if [[ -z "$existing_sa" ]]; then
   gcloud iam service-accounts create decimalai-registry-mcp \
     --project "$project" --display-name="DecimalAI public registry evidence"
+  # Newly created service accounts are eventually consistent across GCP IAM / Cloud Run.
+  sa_ready=0
+  for _ in $(seq 1 12); do
+    if gcloud iam service-accounts describe "$runtime_sa" --project "$project" >/dev/null 2>&1; then
+      sa_ready=1
+      break
+    fi
+    sleep 5
+  done
+  if [[ "$sa_ready" -ne 1 ]]; then
+    echo "Timed out waiting for service account $runtime_sa to propagate; retry deploy." >&2
+    exit 1
+  fi
 elif [[ "$existing_sa" != "$runtime_sa" ]]; then
   echo "Unexpected service account list result; stopping." >&2
   exit 1

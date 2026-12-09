@@ -10,7 +10,7 @@ plans; no embedded UI is required.
 
 ```sh
 python -m pytest -q tests
-python scripts/package_openai_plugin.py /tmp/decimalai-skill-intelligence-0.1.0.zip
+python scripts/package_openai_plugin.py /tmp/decimalai-skill-intelligence-0.2.0.zip
 ```
 
 The ZIP contains the portable manifest, MCP configuration, icons, five skills,

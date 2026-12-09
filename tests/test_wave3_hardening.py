@@ -67,3 +67,21 @@ def test_inspect_skill_finds_exact_slug_beyond_top_8_and_accepts_long_slug(monke
     page = directory_api.inspect_skill(long_slug)
     assert [r.slug for r in page.items] == [long_slug]
     assert seen_limits == ["50"]
+
+
+def test_user_agents_match_package_version(monkeypatch):
+    import json
+    import httpx
+    from decimalai_mcp import __version__
+
+    assert api._headers()["User-Agent"].startswith(f"decimalai-mcp/{__version__}")
+
+    seen_ua: list[str] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        seen_ua.append(req.headers.get("user-agent", ""))
+        return httpx.Response(200, content=json.dumps({"items": []}).encode())
+
+    monkeypatch.setattr(directory_api, "_transport", httpx.MockTransport(handler))
+    directory_api._read({"q": "test", "limit": 1})
+    assert seen_ua == [f"decimalai-directory-mcp/{__version__}"]
