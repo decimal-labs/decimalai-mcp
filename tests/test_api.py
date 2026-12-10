@@ -267,8 +267,8 @@ class TestGetSkillInstall:
         assert "## Install" in out
         assert "Install name: `semantic-search`" in out
         assert "`decimalai skills add semantic-search`" in out
-        # The command does not exist before 0.15, so the line says which release has it.
-        assert 'pip install "decimalai>=0.15"' in out
+        # Recommend the current minimum release line for `decimalai skills add`.
+        assert 'pip install "decimalai>=0.29"' in out
 
     def test_names_the_fallback_folder_for_a_taken_name(self, capture):
         """The project can already hold a different skill in that folder.

@@ -245,9 +245,10 @@ No account or key needed. Docs: https://docs.decimal.ai/guides/use-skills-withou
 def serve_http(host: str = "0.0.0.0", port: Optional[int] = None) -> None:
     """Serve over Streamable HTTP: stateless JSON responses, so any instance can answer
     any request and nothing is kept between calls."""
-    if os.environ.get("DECIMAL_API_KEY"):
-        print("decimalai-mcp: refusing to serve over HTTP with DECIMAL_API_KEY set. Every "
-              "caller would see that key's org data. Unset it.", file=sys.stderr)
+    if api._api_key():
+        print("decimalai-mcp: refusing to serve over HTTP with DECIMAL_API_KEY / "
+              "DECIMALAI_API_KEY set. Every caller would see that key's org data. Unset it.",
+              file=sys.stderr)
         raise SystemExit(2)
     from mcp.server.transport_security import TransportSecuritySettings
     from starlette.requests import Request

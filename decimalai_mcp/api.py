@@ -68,18 +68,70 @@ def _base_url() -> str:
     return url.rstrip("/")
 
 
-def _headers() -> dict[str, str]:
-    # Keep in step with __version__ / pyproject.toml on every release —
-    # see the version table in RELEASING.md.
-    headers = {"User-Agent": f"decimalai-mcp/{__version__}" + (" (hosted)" if _hosted else "")}
-    api_key = None if _hosted else (
+def _api_key() -> Optional[str]:
+    return (
         os.environ.get("DECIMAL_API_KEY", "").strip()
         or os.environ.get("DECIMALAI_API_KEY", "").strip()
         or None
     )
+
+
+def _headers() -> dict[str, str]:
+    # Keep in step with __version__ / pyproject.toml on every release —
+    # see the version table in RELEASING.md.
+    headers = {"User-Agent": f"decimalai-mcp/{__version__}" + (" (hosted)" if _hosted else "")}
+    api_key = None if _hosted else _api_key()
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
     return headers
+
+
+def _extract_error_detail(resp: httpx.Response) -> str:
+    try:
+        body = resp.json()
+    except ValueError:
+        return ""
+    if isinstance(body, dict):
+        detail = body.get("detail")
+        if isinstance(detail, str):
+            return " ".join(detail.split())[:200]
+        if isinstance(detail, list) and detail:
+            first = detail[0]
+            if isinstance(first, dict) and isinstance(first.get("msg"), str):
+                return " ".join(first["msg"].split())[:200]
+    return ""
+
+
+def _format_http_error(exc: httpx.HTTPError, *, context: str) -> str:
+    if isinstance(exc, httpx.HTTPStatusError):
+        code = exc.response.status_code
+        detail = _extract_error_detail(exc.response)
+        suffix = f": {detail}" if detail else "."
+        if code == 401:
+            return (
+                "Authentication failed (HTTP 401): check DECIMAL_API_KEY / DECIMALAI_API_KEY, "
+                "or unset it to query the public registry anonymously."
+            )
+        if code == 403:
+            return f"Access denied (HTTP 403) while {context}{suffix}"
+        if code in (400, 422):
+            return f"Invalid request (HTTP {code}) while {context}{suffix}"
+        if code == 429:
+            return f"Rate limited by the DecimalAI registry (HTTP 429) while {context}. Wait a moment and retry."
+        if code >= 500:
+            return f"The DecimalAI registry returned HTTP {code} while {context}. Try again shortly."
+        return f"Registry request failed (HTTP {code}) while {context}{suffix}"
+    if isinstance(exc, httpx.TimeoutException):
+        return (
+            f"Timed out reaching the DecimalAI registry while {context} (15s limit). "
+            "Try again or check DECIMAL_API_URL."
+        )
+    if isinstance(exc, httpx.ConnectError):
+        return (
+            f"Could not connect to the DecimalAI registry while {context}. "
+            "Check network access and DECIMAL_API_URL."
+        )
+    return f"Registry request failed while {context}: {exc.__class__.__name__}."
 
 
 def _client() -> httpx.Client:
@@ -234,7 +286,10 @@ def search_skills(
     }
     if category:
         params["category"] = category
-    data = _get("/api/v1/registry/skills", params=params)
+    try:
+        data = _get("/api/v1/registry/skills", params=params)
+    except httpx.HTTPError as exc:
+        return _format_http_error(exc, context="searching skills")
     items = data.get("items", [])
     if not items:
         return f"No public skills matched {query!r}."
@@ -259,15 +314,15 @@ def get_skill(slug: str) -> str:
         # prompt-injected value reach arbitrary same-host paths (with the
         # user's bearer header when DECIMAL_API_KEY is set).
         skill = _get(f"/api/v1/registry/skills/{quote(slug, safe='')}")
-    except httpx.HTTPStatusError as exc:
-        if exc.response.status_code == 404:
+    except httpx.HTTPError as exc:
+        if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 404:
             return (
                 f"No public registry skill named {slug!r}. "
                 "Try search_skills() first and pass the `url_slug` field, not `name` — "
                 "a namespaced name (`owner/skill`) cannot be a single URL path segment, "
                 "so it always 404s here; the slug is its slash-free form (`owner-skill`)."
             )
-        raise
+        return _format_http_error(exc, context=f"loading skill {slug!r}")
 
     eff = skill.get("effectiveness") or {}
     bench = skill.get("benchmark_summary") or {}
@@ -378,7 +433,7 @@ def _install_lines(skill: dict[str, Any], slug: str, has_body: bool) -> list[str
         # different skill (or an unmanaged folder) under the plain name.
         folder += f"; `{alt}` if that folder is already taken in the project"
     command = (f"- `decimalai skills add {shlex.quote(ref)}` "
-               '(decimalai 0.15 or later: `pip install "decimalai>=0.15"`) '
+               '(decimalai 0.29 or later: `pip install "decimalai>=0.29"`) '
                "writes that folder with the registry's SKILL.md and pins the version.")
     if has_body:
         command += (" Use it instead of saving the body below as SKILL.md: the body "
@@ -443,7 +498,10 @@ def get_leaderboard(
     params = {"sort": sort, "window_days": window_days, "limit": limit}
     if category:
         params["category"] = category
-    data = _get("/api/v1/registry/leaderboard", params=params)
+    try:
+        data = _get("/api/v1/registry/leaderboard", params=params)
+    except httpx.HTTPError as exc:
+        return _format_http_error(exc, context="loading the leaderboard")
     items = data.get("items", [])
     scope = (data.get("usage_scope") or {}).get("quality_scope")
     title = (f"## Skills leaderboard — {sort}" + (f" in {category!r}" if category else "")
@@ -656,12 +714,12 @@ def _skill_record(slug: str) -> dict[str, Any]:
     def fetch():
         try:
             return _get(f"/api/v1/registry/skills/{quote(key, safe='')}")
-        except httpx.HTTPStatusError as exc:
-            if exc.response.status_code == 404:
+        except httpx.HTTPError as exc:
+            if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 404:
                 raise _Refused(
                     f"No public registry skill named {slug!r}. Try search_skills() first and "
                     "pass the `url_slug` field, not `name`.") from None
-            raise
+            raise _Refused(_format_http_error(exc, context=f"loading skill {slug!r}")) from None
 
     record = _cached("record", key, fetch)
     if not isinstance(record, dict) or not isinstance(record.get("id"), str):
@@ -699,11 +757,11 @@ def _bundle(skill: dict[str, Any]) -> dict[str, Any]:
         try:
             doc = _get(f"/api/v1/registry/skills/{quote(skill_id, safe='')}/bundle",
                        params={"formats": 1, "channel": "mcp", "purpose": "pull"})
-        except httpx.HTTPStatusError as exc:
-            if exc.response.status_code == 410:
+        except httpx.HTTPError as exc:
+            if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 410:
                 raise _Refused("The registry no longer serves this skill's files (it was "
                                "blocked or withheld, or no version passed its safety scan).") from None
-            raise
+            raise _Refused(_format_http_error(exc, context=f"downloading bundle for {skill_id!r}")) from None
         return _parse_bundle(doc, skill_id)
 
     return _cached("bundle", skill_id, fetch)

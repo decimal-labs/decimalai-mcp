@@ -85,3 +85,51 @@ def test_user_agents_match_package_version(monkeypatch):
     monkeypatch.setattr(directory_api, "_transport", httpx.MockTransport(handler))
     directory_api._read({"q": "test", "limit": 1})
     assert seen_ua == [f"decimalai-directory-mcp/{__version__}"]
+
+
+def test_serve_http_refuses_decimalai_api_key_alias(monkeypatch, capsys):
+    import pytest
+
+    pytest.importorskip("mcp")
+    from decimalai_mcp import server as srv
+
+    for env_name in ("DECIMAL_API_KEY", "DECIMALAI_API_KEY"):
+        monkeypatch.delenv("DECIMAL_API_KEY", raising=False)
+        monkeypatch.delenv("DECIMALAI_API_KEY", raising=False)
+        monkeypatch.setenv(env_name, "dai_sk_secret_should_not_leak")
+        with pytest.raises(SystemExit) as exc:
+            srv.serve_http()
+        assert exc.value.code == 2
+        err = capsys.readouterr().err
+        assert "refusing to serve over HTTP" in err
+        assert "dai_sk_secret_should_not_leak" not in err
+
+
+def test_api_tools_format_http_errors_without_raising(monkeypatch):
+    import json
+    import httpx
+
+    api.clear_cache()
+    monkeypatch.setenv("DECIMAL_API_KEY", "dai_sk_never_echo")
+
+    def make_status(code: int, detail: str = ""):
+        body = json.dumps({"detail": detail}).encode() if detail else b""
+        return httpx.MockTransport(lambda req: httpx.Response(code, content=body, request=req))
+
+    monkeypatch.setattr(api, "_transport", make_status(401, "invalid key"))
+    out_401 = api.search_skills("pdf")
+    assert "HTTP 401" in out_401 and "dai_sk_never_echo" not in out_401
+
+    monkeypatch.setattr(api, "_transport", make_status(422, "invalid sort value"))
+    out_422 = api.search_skills("pdf", sort="bogus")
+    assert "HTTP 422" in out_422 and "invalid sort value" in out_422
+
+    def timeout_handler(req: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("slow", request=req)
+
+    monkeypatch.setattr(api, "_transport", httpx.MockTransport(timeout_handler))
+    assert "Timed out" in api.get_skill("demo-skill")
+    assert "Timed out" in api.get_leaderboard()
+    files_err = api.get_skill_files("demo-skill")
+    assert len(files_err) == 1 and "Timed out" in files_err[0]
+    api.clear_cache()
