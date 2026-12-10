@@ -183,12 +183,13 @@ def create_server(
     async def rank_skill_evidence(
         axis: api.Axis = "quality", category: str | None = None, limit: int = api.MAX_RESULTS,
     ) -> api.EvidencePage:
-        """First page of catalog rankings: quality, positive lift, or token efficiency.
+        """Catalog rankings by quality, positive lift, or token efficiency.
 
-        Optionally restrict to an exact public category. Filters passed-review,
-        evidenced rows and preserves the server's original ranks; it is not a
-        comprehensive head-to-head comparison. Efficiency requires nonnegative
-        correctness lift on the reported benchmark.
+        Optionally restrict to an exact public category. Returns the first rows of
+        the ranking (its first 50 scanned) that passed review and carry the
+        evidence the ranking needs, with the server's original ranks preserved;
+        it is not a comprehensive head-to-head comparison. Efficiency requires
+        nonnegative correctness lift on the reported benchmark.
         """
         return await _off_loop(api.ranked, axis, category, limit)
 

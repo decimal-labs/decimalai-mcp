@@ -30,6 +30,7 @@ MAX_RESULTS = 8
 MAX_PACKS = 50
 MAX_STARTERS = 20
 _INSPECT_SCAN_LIMIT = 50
+_RANK_SCAN_LIMIT = 50
 PACK_NAME_MAX = 80
 PACK_DESCRIPTION_MAX = 300
 COUNTS_SINCE = dt.date(2026, 8, 1)
@@ -266,15 +267,23 @@ def search(topic: str, limit: int = MAX_RESULTS, category: str | None = None) ->
 
 
 def ranked(axis: Axis = "quality", category: str | None = None, limit: int = MAX_RESULTS) -> EvidencePage:
-    """Return the first catalog ranking page, not an exhaustive leaderboard."""
+    """The first eligible rows of the catalog ranking, not an exhaustive leaderboard.
+
+    Scans the ranking's first _RANK_SCAN_LIMIT rows, not just `limit`: the top of the
+    lift ranking is results measured before COUNTS_SINCE, which this module never
+    reports, so a first page of 8 came back empty (checked 2026-12-10: the first
+    eligible lift row was rank 19, and 26 of the first 50 were eligible).
+    """
     if axis not in AXES:
         raise CatalogError("Choose quality, lift, or efficiency.")
     limit, category = _validated_limit(limit), _category(category)
-    params = {"sort": AXES[axis], "limit": limit, "view": "ranks", "include_unsafe": "false"}
+    params = {"sort": AXES[axis], "limit": _RANK_SCAN_LIMIT, "view": "ranks", "include_unsafe": "false"}
     if category:
         params["category"] = category
     items = []
-    for row in _rows(params, limit, category):
+    for row in _rows(params, _RANK_SCAN_LIMIT, category):
+        if len(items) >= limit:
+            break
         if row.registry_rank is None:
             continue
         bench = row.benchmark
@@ -291,8 +300,9 @@ def ranked(axis: Axis = "quality", category: str | None = None, limit: int = MAX
             items.append(row)
     return EvidencePage(
         items=items,
-        note="First catalog ranking page after passed-review and evidence filtering; "
-        "source ranks are preserved. Null is not zero; measured results may use "
+        note="The first rows of the catalog ranking (its first 50 scanned) that passed "
+        "review and carry the evidence this ranking needs. Source ranks are preserved, "
+        "so a gap means rows were left out. Null is not zero; measured results may use "
         "different models and test suites.",
     )
 

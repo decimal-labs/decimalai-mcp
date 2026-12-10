@@ -177,9 +177,23 @@ def test_ranked_page_filters_and_preserves_original_ranks(mock_catalog):
     assert [r.slug for r in page.items] == ["valid"]
     assert page.items[0].registry_rank == 3
     assert dict(requests[0].url.params) == {
-        "sort": "efficiency", "limit": "8", "view": "ranks",
+        "sort": "efficiency", "limit": "50", "view": "ranks",
         "include_unsafe": "false", "category": "testing",
     }
+
+
+def test_ranked_skips_unreported_rows_to_fill_the_limit(mock_catalog):
+    """The top of the live lift ranking is results from before 2026-08-01, which are
+    never reported. A first page of 8 came back empty; scanning 50 finds the rest."""
+    old = [item(f"june-{n}", rank=n, benchmark_summary={
+        "completed_at": "2026-06-27", "lift_cases": 24, "pass_rate_delta_pts": 100,
+        "lift_pass_rate_pct": 100, "benchmark_model": "example-model"}) for n in range(1, 19)]
+    later = [item(f"later-{n}", rank=n) for n in range(19, 40)]
+    requests = mock_catalog(old + later)
+    page = api.ranked("lift", limit=3)
+    assert [r.slug for r in page.items] == ["later-19", "later-20", "later-21"]
+    assert [r.registry_rank for r in page.items] == [19, 20, 21]
+    assert len(requests) == 1 and requests[0].url.params["limit"] == "50"
 
 
 def test_inspect_only_exact_metadata_match(mock_catalog):
