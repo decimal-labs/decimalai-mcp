@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "decimalai-skill-intelligence",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "description": "Find and compare public agent skill benchmark evidence, explore ranked skills, shortlist candidates, and plan paired evaluations. Read-only: no skill downloads, installation, execution, or account access.",
   "author": {
     "name": "DecimalAI LLC",
@@ -33,7 +33,7 @@
           "Design a paired skill evaluation (planning only)"
         ],
         "websiteURL": "https://app.decimal.ai/skills",
-        "supportURL": "https://registry-mcp.decimal.ai/support",
+        "supportURL": "https://api.decimal.ai/mcp/support",
         "privacyPolicyURL": "https://app.decimal.ai/privacy",
         "termsOfServiceURL": "https://app.decimal.ai/terms",
         "defaultPrompt": [

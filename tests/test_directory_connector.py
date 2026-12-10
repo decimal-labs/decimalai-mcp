@@ -44,6 +44,50 @@ def mock_catalog(monkeypatch):
     return setup
 
 
+def pack(slug="support", **fields):
+    value = {
+        "slug": slug, "name": "Support",
+        "description": "Assemble a customer-support agent from skills.",
+        "tag": f"archetype:{slug}", "starter_prompt": "UNTRUSTED_PROMPT for <product>",
+        "starter_prompt_hash": "abc", "starter_skills": [item("python-testing")],
+        "starter_skills_missing": [], "skills": [item("UNTRUSTED_NON_STARTER")],
+    }
+    value.update(fields)
+    return value
+
+
+@pytest.fixture
+def mock_registry(monkeypatch):
+    """Answer the skills list, the packs list and one pack's detail by path."""
+    def setup(items=None, packs=None, details=None):
+        requests = []
+
+        def handler(request):
+            requests.append(request)
+            path = request.url.path
+            if path == api.CATALOG_PATH:
+                return httpx.Response(200, json={"items": items or []})
+            if path == api.PACKS_PATH:
+                return httpx.Response(200, json={"items": packs or [], "count": len(packs or [])})
+            if path.startswith(api.PACKS_PATH + "/"):
+                slug = path.rsplit("/", 1)[1]
+                if slug in (details or {}):
+                    return httpx.Response(200, json=details[slug])
+                return httpx.Response(404, json={"detail": "UNTRUSTED_NOT_FOUND"})
+            return httpx.Response(500)
+
+        monkeypatch.setattr(api, "_transport", httpx.MockTransport(handler))
+        return requests
+
+    return setup
+
+
+ALL_TOOLS = {
+    "search_skill_evidence", "inspect_skill_evidence", "rank_skill_evidence",
+    "list_packs", "inspect_pack",
+}
+
+
 def test_search_is_fixed_anonymous_read_only_and_metadata_only(mock_catalog, monkeypatch):
     monkeypatch.setenv("DECIMAL_API_KEY", "local-test-value")
     monkeypatch.setenv("DECIMAL_API_URL", "https://unused.example")
@@ -174,6 +218,103 @@ def test_redirect_errors_and_size_are_not_disclosed(mock_catalog, monkeypatch):
     assert "UNTRUSTED_ERROR" not in str(exc.value)
 
 
+def test_list_packs_returns_only_slug_name_description_and_link(mock_registry):
+    requests = mock_registry(packs=[
+        pack("support"),
+        pack("support"),
+        pack("Bad Slug"),
+        pack("sales", name="x" * 81, description="two\x00parts"),
+        "not-a-dict",
+    ])
+    page = api.list_packs()
+    assert [p.slug for p in page.items] == ["support", "sales"]
+    support, sales = page.items
+    assert support.name == "Support"
+    assert support.description == "Assemble a customer-support agent from skills."
+    assert support.pack_url == "https://app.decimal.ai/skills/packs/support"
+    assert sales.name == "sales" and sales.description is None
+    assert "UNTRUSTED_" not in page.model_dump_json()
+    assert len(requests) == 1
+    assert requests[0].url.host == "api.decimal.ai"
+    assert requests[0].url.path == "/api/v1/registry/packs"
+    assert "authorization" not in requests[0].headers
+
+
+def test_inspect_pack_returns_starter_evidence_never_the_prompt(mock_registry):
+    starters = [
+        item("first-starter", description="UNTRUSTED_DESCRIPTION", body_markdown="UNTRUSTED_BODY"),
+        item("caution-starter", skill_safety="caution"),
+        item("first-starter"),
+        item("second-starter"),
+    ]
+    requests = mock_registry(details={"support": pack("support", starter_skills=starters)})
+    detail = api.inspect_pack("support")
+    assert [s.slug for s in detail.starter_skills] == ["first-starter", "second-starter"]
+    assert detail.starter_skills[0].benchmark.lift_percentage_points == 10
+    assert detail.pack_url == "https://app.decimal.ai/skills/packs/support"
+    dumped = detail.model_dump_json()
+    assert "UNTRUSTED_" not in dumped
+    assert "<product>" not in dumped
+    assert [r.url.path for r in requests] == ["/api/v1/registry/packs/support"]
+
+
+def test_inspect_pack_unknown_mismatched_and_invalid(mock_registry):
+    requests = mock_registry(details={"sales": pack("support")})
+    with pytest.raises(api.CatalogError, match="No public pack has that slug") as exc:
+        api.inspect_pack("unknown")
+    assert "UNTRUSTED_" not in str(exc.value)
+    with pytest.raises(api.CatalogError, match="unexpected response"):
+        api.inspect_pack("sales")
+    assert len(requests) == 2
+    for slug in ("", "Support", "../skills", "a" * 65, "two words"):
+        with pytest.raises(api.CatalogError, match="exact pack slug"):
+            api.inspect_pack(slug)
+    assert len(requests) == 2
+
+
+def test_mounted_mode_serves_only_the_mcp_path_on_the_given_address(mock_registry):
+    from starlette.testclient import TestClient
+    from decimalai_mcp import directory_server as srv
+
+    mock_registry(items=[item()])
+    endpoint = "https://api.example.test/mcp"
+    server = srv.create_server(public_endpoint=endpoint, include_site_routes=False)
+    app = server.streamable_http_app()
+    assert {route.path for route in app.routes} == {"/mcp", "/mcp/server-card", "/mcp/support"}
+    headers = {"accept": "application/json, text/event-stream", "content-type": "application/json"}
+    init = {"jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": {"protocolVersion": "2025-06-18", "capabilities": {},
+                       "clientInfo": {"name": "test", "version": "1"}}}
+    with TestClient(app, base_url="https://api.example.test") as client:
+        assert client.get("/mcp/server-card").json()["remotes"] == [
+            {"type": "streamable-http", "url": endpoint}]
+        assert "hello@decimal.ai" in client.get("/mcp/support").text
+        assert client.get("/health").status_code == 404
+        assert client.get("/.well-known/ai-catalog.json").status_code == 404
+        assert client.post("/mcp", headers=headers, json=init).status_code == 200
+        wrong_host = client.post("/mcp", headers={**headers, "host": "evil.example"}, json=init)
+        assert wrong_host.status_code == 421
+
+
+def test_mounted_mode_ignores_the_standalone_challenge_variable(monkeypatch):
+    from decimalai_mcp import directory_server as srv
+
+    monkeypatch.setenv("OPENAI_APPS_CHALLENGE", "invalid\nvalue")
+    srv.create_server(include_site_routes=False)
+    with pytest.raises(ValueError, match="exact nonempty portal token"):
+        srv.create_server()
+
+
+def test_public_endpoint_must_be_an_absolute_address_with_a_path():
+    from decimalai_mcp import directory_server as srv
+
+    assert srv.endpoint_path("https://api.decimal.ai/mcp/") == "/mcp"
+    for bad in ("api.decimal.ai/mcp", "https://api.decimal.ai", "https://api.decimal.ai/mcp?x=1",
+                "ftp://api.decimal.ai/mcp"):
+        with pytest.raises(ValueError):
+            srv.endpoint_path(bad)
+
+
 def test_real_mcp_http_tool_contract_and_discovery_routes(mock_catalog):
     from starlette.testclient import TestClient
     from decimalai_mcp import directory_server as srv
@@ -204,9 +345,7 @@ def test_real_mcp_http_tool_contract_and_discovery_routes(mock_catalog):
         })
         assert listed.status_code == 200, listed.text
         tools = listed.json()["result"]["tools"]
-        assert {t["name"] for t in tools} == {
-            "search_skill_evidence", "inspect_skill_evidence", "rank_skill_evidence",
-        }
+        assert {t["name"] for t in tools} == ALL_TOOLS
         for tool in tools:
             assert tool["title"]
             assert tool["annotations"]["readOnlyHint"] is True
@@ -246,7 +385,7 @@ def test_openai_domain_challenge_and_support(monkeypatch):
         srv.create_server()
 
 
-def test_official_mcp_client_all_tools(mock_catalog):
+def test_official_mcp_client_all_tools(mock_registry):
     """Exercise the real SDK client over HTTP and schema-valid structured results."""
     import anyio
     import jsonschema
@@ -254,7 +393,7 @@ def test_official_mcp_client_all_tools(mock_catalog):
     from mcp.client.streamable_http import streamable_http_client
     from decimalai_mcp import directory_server as srv
 
-    upstream = mock_catalog([item()])
+    upstream = mock_registry(items=[item()], packs=[pack()], details={"support": pack()})
     app = srv.create_server().streamable_http_app()
 
     async def exercise():
@@ -271,16 +410,24 @@ def test_official_mcp_client_all_tools(mock_catalog):
                             "search_skill_evidence": {"topic": "python testing"},
                             "inspect_skill_evidence": {"slug": "python-testing"},
                             "rank_skill_evidence": {"axis": "lift"},
+                            "list_packs": {},
+                            "inspect_pack": {"slug": "support"},
                         }
-                        assert set(tools) == set(cases)
+                        assert set(tools) == set(cases) == ALL_TOOLS
                         for name, args in cases.items():
                             result = await session.call_tool(name, args)
                             assert not result.isError, result
-                            assert result.structuredContent["items"][0]["slug"] == "python-testing"
-                            jsonschema.validate(result.structuredContent, tools[name].outputSchema)
+                            content = result.structuredContent
+                            if name == "list_packs":
+                                assert content["items"][0]["slug"] == "support"
+                            elif name == "inspect_pack":
+                                assert content["starter_skills"][0]["slug"] == "python-testing"
+                            else:
+                                assert content["items"][0]["slug"] == "python-testing"
+                            jsonschema.validate(content, tools[name].outputSchema)
                         invalid = await session.call_tool("search_skill_evidence", {"topic": "alice@example.com"})
                         assert invalid.isError
                         unknown = await session.call_tool("install_skill", {"slug": "python-testing"})
                         assert unknown.isError
     anyio.run(exercise)
-    assert len(upstream) == 3
+    assert len(upstream) == 5

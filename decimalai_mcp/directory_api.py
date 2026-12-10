@@ -2,7 +2,9 @@
 
 Separate from the local registry/installer client: this module never requests
 skill bodies, attachments, private workspace data, or arbitrary URLs. Only
-allowlisted scalar evidence is returned to the model.
+allowlisted scalar evidence is returned to the model, plus the name and
+description DecimalAI wrote for each role pack. A pack's starter prompt is
+never returned.
 """
 
 from __future__ import annotations
@@ -20,14 +22,21 @@ from . import __version__
 
 CATALOG_URL = "https://api.decimal.ai"
 CATALOG_PATH = "/api/v1/registry/skills"
+PACKS_PATH = "/api/v1/registry/packs"
 EVIDENCE_URL = "https://app.decimal.ai/skills/"
+PACK_URL = "https://app.decimal.ai/skills/packs/"
 MAX_BYTES = 2 * 1024 * 1024
 MAX_RESULTS = 8
+MAX_PACKS = 50
+MAX_STARTERS = 20
 _INSPECT_SCAN_LIMIT = 50
+PACK_NAME_MAX = 80
+PACK_DESCRIPTION_MAX = 300
 COUNTS_SINCE = dt.date(2026, 8, 1)
 TOPIC = re.compile(r"[A-Za-z0-9][A-Za-z0-9 .+_#/-]{1,99}", re.ASCII)
 SLUG = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,199}", re.ASCII)
 CATEGORY = re.compile(r"[a-z0-9][a-z0-9-]{0,63}", re.ASCII)
+PACK = re.compile(r"[a-z0-9][a-z0-9-]{0,63}", re.ASCII)
 MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/:-]{0,99}", re.ASCII)
 AXES = {"quality": "recommended", "lift": "lift", "efficiency": "efficiency"}
 Axis = Literal["quality", "lift", "efficiency"]
@@ -72,14 +81,44 @@ class EvidencePage(BaseModel):
     )
 
 
-def _read(params: dict[str, Any]) -> list:
+class PackSummary(BaseModel):
+    slug: str
+    name: str
+    description: str | None = None
+    pack_url: str
+
+
+class PackList(BaseModel):
+    items: list[PackSummary]
+    note: str = (
+        "Role packs are starting sets of skills for one kind of agent. Use "
+        "inspect_pack with a slug to see its starter skills' published evidence."
+    )
+
+
+class PackDetail(BaseModel):
+    slug: str
+    name: str
+    description: str | None = None
+    pack_url: str
+    starter_skills: list[SkillEvidence]
+    note: str = (
+        "Starter skills that passed review, in the pack's order, with their "
+        "published evidence. Each skill was measured on its own, not together "
+        "with the others. Null means unavailable, not zero."
+    )
+
+
+def _get(path: str, params: dict[str, Any] | None = None, *, not_found: str | None = None) -> Any:
     headers = {"Accept": "application/json", "User-Agent": f"decimalai-directory-mcp/{__version__}"}
     try:
         with httpx.Client(
             base_url=CATALOG_URL, timeout=15, headers=headers,
             transport=_transport, trust_env=False, follow_redirects=False,
         ) as client:
-            with client.stream("GET", CATALOG_PATH, params=params) as response:
+            with client.stream("GET", path, params=params) as response:
+                if response.status_code == 404 and not_found:
+                    raise CatalogError(not_found)
                 if response.status_code != 200:
                     raise CatalogError(f"Public catalog returned HTTP {response.status_code}.")
                 data = bytearray()
@@ -87,14 +126,21 @@ def _read(params: dict[str, Any]) -> list:
                     data.extend(chunk)
                     if len(data) > MAX_BYTES:
                         raise CatalogError("Public catalog response exceeded its size limit.")
-                doc = json.loads(data)
+                return json.loads(data)
     except (httpx.HTTPError, UnicodeError, ValueError, RecursionError) as exc:
         if isinstance(exc, CatalogError):
             raise
         raise CatalogError("Could not retrieve usable public catalog metadata.") from None
+
+
+def _items(doc: Any) -> list:
     if not isinstance(doc, dict) or not isinstance(doc.get("items"), list):
         raise CatalogError("Public catalog returned an unexpected response.")
     return doc["items"]
+
+
+def _read(params: dict[str, Any]) -> list:
+    return _items(_get(CATALOG_PATH, params))
 
 
 def _number(value: Any, lower: float, upper: float) -> float | None:
@@ -115,6 +161,16 @@ def _match(value: Any, pattern: re.Pattern) -> str | None:
 
 def _dict(value: Any) -> dict:
     return value if isinstance(value, dict) else {}
+
+
+def _text(value: Any, limit: int) -> str | None:
+    """DecimalAI-written pack text: one printable line, or nothing."""
+    if not isinstance(value, str):
+        return None
+    text = " ".join(value.split())
+    if not text or len(text) > limit or not text.isprintable():
+        return None
+    return text
 
 
 def _date(value: Any) -> dt.date | None:
@@ -249,3 +305,48 @@ def inspect_skill(slug: str) -> EvidencePage:
               "view": "grid", "include_unsafe": "false"}
     rows = [row for row in _rows(params, _INSPECT_SCAN_LIMIT) if row.slug == slug]
     return EvidencePage(items=rows[:1])
+
+
+def list_packs() -> PackList:
+    """Every public role pack: slug, name, description and page link."""
+    items, seen = [], set()
+    for raw in _items(_get(PACKS_PATH)):
+        if not isinstance(raw, dict):
+            continue
+        slug = _match(raw.get("slug"), PACK)
+        if slug is None or slug in seen:
+            continue
+        seen.add(slug)
+        items.append(PackSummary(
+            slug=slug, name=_text(raw.get("name"), PACK_NAME_MAX) or slug,
+            description=_text(raw.get("description"), PACK_DESCRIPTION_MAX),
+            pack_url=PACK_URL + slug,
+        ))
+        if len(items) >= MAX_PACKS:
+            break
+    return PackList(items=items)
+
+
+def inspect_pack(slug: str) -> PackDetail:
+    """One pack and its passed-review starter skills' evidence, never its prompt."""
+    if _match(slug, PACK) is None:
+        raise CatalogError("Use an exact pack slug from list_packs.")
+    doc = _get(f"{PACKS_PATH}/{slug}",
+               not_found="No public pack has that slug. Use list_packs for the exact slugs.")
+    if not isinstance(doc, dict) or doc.get("slug") != slug:
+        raise CatalogError("Public catalog returned an unexpected response.")
+    raw_starters = doc.get("starter_skills")
+    starters, seen = [], set()
+    for raw in raw_starters if isinstance(raw_starters, list) else []:
+        row = _project(raw)
+        if row is None or row.slug in seen:
+            continue
+        seen.add(row.slug)
+        starters.append(row)
+        if len(starters) >= MAX_STARTERS:
+            break
+    return PackDetail(
+        slug=slug, name=_text(doc.get("name"), PACK_NAME_MAX) or slug,
+        description=_text(doc.get("description"), PACK_DESCRIPTION_MAX),
+        pack_url=PACK_URL + slug, starter_skills=starters,
+    )

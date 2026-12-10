@@ -10,7 +10,7 @@ plans; no embedded UI is required.
 
 ```sh
 python -m pytest -q tests
-python scripts/package_openai_plugin.py /tmp/decimalai-skill-intelligence-0.2.2.zip
+python scripts/package_openai_plugin.py /tmp/decimalai-skill-intelligence-0.3.0.zip
 ```
 
 The ZIP contains the portable manifest, MCP configuration, icons, five skills,
@@ -20,25 +20,22 @@ terms links, release notes and business contact. Publisher name: DecimalAI LLC
 
 ## Deploy and test
 
-1. Land the task via the normal worktree gate.
-2. From the landed MCP repository run
-   `direnv exec . bash scripts/deploy_directory_mcp.sh`.
-   The script creates the dedicated service account if absent, without
-   adding project data/secret grants. It creates or updates only the dedicated
-   Cloud Run service, with zero
-   minimum and three maximum instances; no changes to the existing installer
-   or main API.
-3. In Cloud Run custom domain mappings, map registry-mcp.decimal.ai to the
-   dedicated service if not already mapped. Apply only the generated DNS
-   record in the authoritative Cloudflare zone; wait for valid TLS.
-4. Run `python scripts/smoke_directory_mcp.py` using the MCP SDK. This
-   checks the real public TLS connection, all three tools, output schemas,
-   card, discovery and support.
-5. Connect the public MCP endpoint in ChatGPT developer mode and test in
+The server runs inside the platform backend at `https://api.decimal.ai/mcp`
+(owner, 2026-12-09: no separate service). OpenAI fixes a published plugin's MCP
+scheme, host and port, so this is the address to submit.
+
+1. Release this package, land the platform change that pins it, and ship the
+   backend with the next batched deploy. See
+   [DIRECTORY_CONNECTOR.md](DIRECTORY_CONNECTOR.md).
+2. Run `python scripts/smoke_directory_mcp.py` using the MCP SDK. It checks the
+   real public TLS connection, all five tools, output schemas, card, discovery
+   and support.
+3. Build the ZIP above from the released version.
+4. Connect the public MCP endpoint in ChatGPT developer mode and test in
    Codex. Run all eight manifest review cases plus the evaluation planning
    prompt below. Check tool calls and arguments. Do not treat fixtures as
    live evidence.
-6. Record the actual ChatGPT/Codex walkthrough and obtain a reviewer-accessible
+5. Record the actual ChatGPT/Codex walkthrough and obtain a reviewer-accessible
    recording URL.
 
 ## OpenAI portal
@@ -46,13 +43,13 @@ terms links, release notes and business contact. Publisher name: DecimalAI LLC
 Use the verified DecimalAI identity. Upload the ZIP as **With MCP**; do not
 create a skills-only listing expecting to add MCP later. Connect the production
 HTTPS server with authentication None. The portal generates a domain proof
-token. Configure the dedicated service environment variable
-`OPENAI_APPS_CHALLENGE` with the exact token. The URL
-`https://registry-mcp.decimal.ai/.well-known/openai-apps-challenge` returns 404
+token. A DecimalAI maintainer sets the exact token in the backend's
+configuration, which serves it at the URL below. The URL
+`https://api.decimal.ai/.well-known/openai-apps-challenge` returns 404
 until configured, then exact plain text. The token is public domain proof,
 not an API credential, and is not packaged. Verify Domain, connect, and scan.
 
-Annotation justifications for all three tools:
+Annotation justifications for all five tools:
 - Read-only: anonymous GET of public catalog metadata, no write or account access.
 - Non-destructive: no data is created, changed or deleted.
 - Open-world: reads DecimalAI's public HTTPS API.

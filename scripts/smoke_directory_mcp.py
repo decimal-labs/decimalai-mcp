@@ -1,17 +1,27 @@
-"""Read-only live smoke of the public directory service via the official MCP SDK."""
+"""Read-only live smoke of the public directory server via the official MCP SDK.
+
+The server runs inside the platform backend, so `/health` and `/` belong to the
+backend there, not to this server. Pass another origin as the first argument to
+smoke a local run, for example `python scripts/smoke_directory_mcp.py http://localhost:8080`.
+"""
 import asyncio
+import sys
+
 import httpx
 import jsonschema
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 
-ORIGIN = "https://registry-mcp.decimal.ai"
-TOOLS = {"search_skill_evidence", "inspect_skill_evidence", "rank_skill_evidence"}
+ORIGIN = sys.argv[1].rstrip("/") if len(sys.argv) > 1 else "https://api.decimal.ai"
+TOOLS = {
+    "search_skill_evidence", "inspect_skill_evidence", "rank_skill_evidence",
+    "list_packs", "inspect_pack",
+}
 
 
 async def smoke():
     async with httpx.AsyncClient(timeout=60, follow_redirects=False) as http:
-        for route in ("/health", "/support", "/mcp/server-card", "/.well-known/ai-catalog.json"):
+        for route in ("/mcp/support", "/mcp/server-card", "/.well-known/ai-catalog.json"):
             response = await http.get(ORIGIN + route)
             response.raise_for_status()
             print(f"{route}: HTTP {response.status_code}")
@@ -31,17 +41,26 @@ async def smoke():
                     result = await session.call_tool(name, args)
                     assert not result.isError, f"{name}: error"
                     jsonschema.validate(result.structuredContent, tools[name].outputSchema)
-                    rows = result.structuredContent["items"]
+                    return result.structuredContent
+
+                async def evidence(name, args):
+                    rows = (await call(name, args))["items"]
                     assert all(r["safety_review"] == "passed" for r in rows)
                     print(f"{name}: {len(rows)} schema-valid evidence records")
                     return rows
 
-                rows = await call("search_skill_evidence", {"topic": "documentation writing"})
+                rows = await evidence("search_skill_evidence", {"topic": "documentation writing"})
                 if not rows:
-                    rows = await call("search_skill_evidence", {"topic": "python testing"})
+                    rows = await evidence("search_skill_evidence", {"topic": "python testing"})
                 assert rows, "No search results; cannot verify exact evidence lookup"
-                assert await call("inspect_skill_evidence", {"slug": rows[0]["slug"]})
-                assert await call("rank_skill_evidence", {"axis": "lift"})
+                assert await evidence("inspect_skill_evidence", {"slug": rows[0]["slug"]})
+                assert await evidence("rank_skill_evidence", {"axis": "lift"})
+                packs = (await call("list_packs", {}))["items"]
+                assert packs, "No packs listed"
+                print(f"list_packs: {len(packs)} packs")
+                detail = await call("inspect_pack", {"slug": packs[0]["slug"]})
+                assert all(s["safety_review"] == "passed" for s in detail["starter_skills"])
+                print(f"inspect_pack {detail['slug']}: {len(detail['starter_skills'])} starter skills")
 
 
 if __name__ == "__main__":

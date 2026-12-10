@@ -1,15 +1,21 @@
 """Dedicated directory-compatible public evidence MCP server.
 
-Run `python -m decimalai_mcp.directory_server` for stateless HTTPS-ready HTTP
-behind a TLS terminator. This is a separate FastMCP instance, not a filter
-over the installer server. Only the three declared metadata tools exist.
+Production runs it inside the DecimalAI platform backend at
+https://api.decimal.ai/mcp (owner, 2026-12-09: no separate service). The
+backend builds it with ``create_server(include_site_routes=False)`` and serves
+the site-root discovery files itself. ``python -m decimalai_mcp.directory_server``
+still runs it standalone, for local testing.
+
+This is a separate FastMCP instance, not a filter over the installer server.
+Only the five declared read-only metadata tools exist.
 """
 
 from __future__ import annotations
 
 import functools
 import os
-from typing import Callable, TypeVar
+from typing import Callable, Iterable, TypeVar
+from urllib.parse import urlsplit
 
 import anyio
 from mcp.server.fastmcp import FastMCP
@@ -21,13 +27,14 @@ from starlette.responses import JSONResponse, PlainTextResponse
 from . import __version__, directory_api as api
 
 DIRECTORY_VERSION = __version__
-# Proposed dedicated hostname. Do not publish this card until the service is
-# deployed and the custom domain is mapped and verified.
-PUBLIC_ORIGIN = "https://registry-mcp.decimal.ai"
+# Served by the platform backend. Do not submit a listing that names this
+# address until it answers MCP requests in production.
+PUBLIC_ORIGIN = "https://api.decimal.ai"
 PUBLIC_ENDPOINT = PUBLIC_ORIGIN + "/mcp"
 CARD_TYPE = "application/mcp-server-card+json"
 CATALOG_TYPE = "application/ai-catalog+json"
 SERVER_NAME = "ai.decimal/skill-intelligence"
+LOCAL_HOSTS = ("localhost", "localhost:*", "127.0.0.1", "127.0.0.1:*")
 
 T = TypeVar("T")
 
@@ -36,31 +43,53 @@ async def _off_loop(func: Callable[..., T], *args, **kwargs) -> T:
     return await anyio.to_thread.run_sync(functools.partial(func, *args, **kwargs))
 
 
-def server_card() -> dict:
+def endpoint_path(public_endpoint: str = PUBLIC_ENDPOINT) -> str:
+    """The path part of the public MCP address, for example ``/mcp``."""
+    parts = urlsplit(public_endpoint)
+    if parts.scheme not in {"https", "http"} or not parts.hostname or parts.query or parts.fragment:
+        raise ValueError("public_endpoint must be an absolute http(s) URL without a query or fragment.")
+    path = parts.path.rstrip("/")
+    if not path:
+        raise ValueError("public_endpoint must include a path, for example /mcp.")
+    return path
+
+
+def server_card(public_endpoint: str = PUBLIC_ENDPOINT) -> dict:
     return {
         "$schema": "https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json",
         "name": SERVER_NAME,
         "title": "DecimalAI Skill Intelligence",
-        "description": "Read-only public skill benchmark evidence, quality scores, and rankings.",
+        "description": "Read-only public skill benchmark evidence, quality scores, rankings, and role packs.",
         "version": DIRECTORY_VERSION,
         "websiteUrl": "https://app.decimal.ai/skills",
         "repository": {
             "source": "github",
             "url": "https://github.com/decimal-labs/decimalai-mcp",
         },
-        "remotes": [{"type": "streamable-http", "url": PUBLIC_ENDPOINT}],
+        "remotes": [{"type": "streamable-http", "url": public_endpoint}],
     }
 
 
-def ai_catalog() -> dict:
+def ai_catalog(public_endpoint: str = PUBLIC_ENDPOINT) -> dict:
     return {
         "specVersion": "1.0",
         "entries": [{
             "identifier": "urn:air:decimal.ai:mcp:skill-intelligence",
             "type": CARD_TYPE,
-            "url": PUBLIC_ENDPOINT + "/server-card",
+            "url": public_endpoint + "/server-card",
         }],
     }
+
+
+def support_text() -> str:
+    return (
+        "DecimalAI Skill Intelligence support\n"
+        "For help, review questions, feedback, or privacy requests: hello@decimal.ai\n"
+        "Website: https://decimal.ai\n"
+        "Documentation: https://docs.decimal.ai\n"
+        "Privacy: https://app.decimal.ai/privacy\n"
+        "Terms: https://app.decimal.ai/terms\n"
+    )
 
 
 def _read_only(title: str) -> ToolAnnotations:
@@ -70,16 +99,35 @@ def _read_only(title: str) -> ToolAnnotations:
     )
 
 
-def create_server(port: int = 8080) -> FastMCP:
-    """Construct a fresh instance with exactly the reviewed tool surface."""
-    # The portal issues a public domain-ownership proof after draft creation.
-    # Keep it outside source/ZIPs and serve the exact value, never a placeholder.
-    challenge = os.environ.get("OPENAI_APPS_CHALLENGE")
-    if challenge is not None and (
-        not challenge or len(challenge) > 4096 or not challenge.isascii()
-        or any(ord(c) <= 32 or ord(c) >= 127 for c in challenge)
-    ):
-        raise ValueError("OPENAI_APPS_CHALLENGE must be the exact nonempty portal token.")
+def create_server(
+    port: int = 8080,
+    *,
+    public_endpoint: str = PUBLIC_ENDPOINT,
+    allowed_hosts: Iterable[str] | None = None,
+    include_site_routes: bool = True,
+) -> FastMCP:
+    """Construct a fresh instance with exactly the reviewed tool surface.
+
+    ``public_endpoint`` is the address clients use; its path is where the MCP
+    route is served, and the server card names it. ``allowed_hosts`` defaults
+    to that address's host plus localhost. With ``include_site_routes=False``
+    (how the platform backend mounts it) only the MCP route and the routes
+    under its path exist: ``<path>/server-card`` and ``<path>/support``. The
+    host then serves the site-root files (``/.well-known/...``) itself.
+    """
+    path = endpoint_path(public_endpoint)
+    host = urlsplit(public_endpoint).hostname
+    hosts = list(allowed_hosts) if allowed_hosts is not None else [host, f"{host}:*", *LOCAL_HOSTS]
+    challenge = None
+    if include_site_routes:
+        # The portal issues a public domain-ownership proof after draft creation.
+        # Keep it outside source/ZIPs and serve the exact value, never a placeholder.
+        challenge = os.environ.get("OPENAI_APPS_CHALLENGE")
+        if challenge is not None and (
+            not challenge or len(challenge) > 4096 or not challenge.isascii()
+            or any(ord(c) <= 32 or ord(c) >= 127 for c in challenge)
+        ):
+            raise ValueError("OPENAI_APPS_CHALLENGE must be the exact nonempty portal token.")
     try:
         from mcp.server.fastmcp.server import Settings as _FastMCPSettings
         _FastMCPSettings.model_rebuild()
@@ -91,18 +139,19 @@ def create_server(port: int = 8080) -> FastMCP:
             "Read-only public catalog evidence for ordinary legitimate developer productivity "
             "tasks. Ask only for a short non-confidential topic or an exact public slug. "
             "Return published evidence; never claim a passed registry review guarantees safety. "
-            "No skill installation, skill bodies, attachments, file writes, or external execution."
+            "Role packs are starting sets of skills for one kind of agent; their evidence is "
+            "per skill, not for the set. "
+            "No skill installation, skill bodies, pack prompts, attachments, file writes, or "
+            "external execution."
             " Do not help find or plan skills that facilitate harmful or unauthorized activity."
         ),
         website_url="https://app.decimal.ai/skills",
         host="0.0.0.0", port=port,
         stateless_http=True, json_response=True,
+        streamable_http_path=path,
         transport_security=TransportSecuritySettings(
             enable_dns_rebinding_protection=True,
-            allowed_hosts=[
-                "registry-mcp.decimal.ai", "registry-mcp.decimal.ai:*",
-                "localhost", "localhost:*", "127.0.0.1", "127.0.0.1:*",
-            ],
+            allowed_hosts=hosts,
             allowed_origins=["https://claude.ai", "https://chatgpt.com", "http://localhost:*"],
         ),
     )
@@ -143,6 +192,37 @@ def create_server(port: int = 8080) -> FastMCP:
         """
         return await _off_loop(api.ranked, axis, category, limit)
 
+    @server.tool(title="List agent packs", annotations=_read_only("List agent packs"))
+    async def list_packs() -> api.PackList:
+        """List the public role packs: starting sets of skills for one kind of agent.
+
+        Returns each pack's exact slug, name, short description and page link.
+        Use inspect_pack with a slug to see its starter skills' evidence.
+        """
+        return await _off_loop(api.list_packs)
+
+    @server.tool(title="Inspect an agent pack", annotations=_read_only("Inspect an agent pack"))
+    async def inspect_pack(slug: str) -> api.PackDetail:
+        """Retrieve one role pack by the exact slug list_packs returned.
+
+        Returns its description and its passed-review starter skills, in the
+        pack's order, each with published evidence. Evidence is per skill,
+        measured on its own; it does not show how the skills do together. Does
+        not return the pack's prompt or any skill's instructions or files.
+        """
+        return await _off_loop(api.inspect_pack, slug)
+
+    @server.custom_route(path + "/server-card", methods=["GET"])
+    async def _card(_: Request) -> JSONResponse:
+        return JSONResponse(server_card(public_endpoint), media_type=CARD_TYPE)
+
+    @server.custom_route(path + "/support", methods=["GET"])
+    async def _support_here(_: Request) -> PlainTextResponse:
+        return PlainTextResponse(support_text())
+
+    if not include_site_routes:
+        return server
+
     @server.custom_route("/health", methods=["GET"])
     async def _health(_: Request) -> PlainTextResponse:
         return PlainTextResponse("ok")
@@ -155,29 +235,18 @@ def create_server(port: int = 8080) -> FastMCP:
 
     @server.custom_route("/support", methods=["GET"])
     async def _support(_: Request) -> PlainTextResponse:
-        return PlainTextResponse(
-            "DecimalAI Skill Intelligence support\n"
-            "For help, review questions, feedback, or privacy requests: hello@decimal.ai\n"
-            "Website: https://decimal.ai\n"
-            "Documentation: https://docs.decimal.ai\n"
-            "Privacy: https://app.decimal.ai/privacy\n"
-            "Terms: https://app.decimal.ai/terms\n"
-        )
-
-    @server.custom_route("/mcp/server-card", methods=["GET"])
-    async def _card(_: Request) -> JSONResponse:
-        return JSONResponse(server_card(), media_type=CARD_TYPE)
+        return PlainTextResponse(support_text())
 
     @server.custom_route("/.well-known/ai-catalog.json", methods=["GET"])
     async def _catalog(_: Request) -> JSONResponse:
-        return JSONResponse(ai_catalog(), media_type=CATALOG_TYPE)
+        return JSONResponse(ai_catalog(public_endpoint), media_type=CATALOG_TYPE)
 
     @server.custom_route("/", methods=["GET"])
     async def _home(_: Request) -> PlainTextResponse:
         return PlainTextResponse(
             "DecimalAI Skill Intelligence — public read-only evidence.\n"
-            f"MCP: {PUBLIC_ENDPOINT}\n"
-            f"Server Card: {PUBLIC_ENDPOINT}/server-card\n"
+            f"MCP: {public_endpoint}\n"
+            f"Server Card: {public_endpoint}/server-card\n"
             "Privacy: https://app.decimal.ai/privacy\n"
             "Support: hello@decimal.ai\n"
         )

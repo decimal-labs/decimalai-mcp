@@ -3,7 +3,7 @@
   "mcpServers": {
     "decimalai": {
       "type": "streamable-http",
-      "url": "https://registry-mcp.decimal.ai/mcp",
+      "url": "https://api.decimal.ai/mcp",
       "extensions": {
         "com.openai": {
           "auth": {

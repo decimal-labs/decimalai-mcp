@@ -1,24 +1,29 @@
 # DecimalAI Skill Intelligence — directory connector
 
-The directory connector is a separate HTTP server from the existing
-`decimalai-mcp` local or hosted installer. It only provides structured public
-benchmark evidence and never returns skill bodies, attachments, install
-commands, private account records, or instructions from external sources.
+The directory connector is a separate MCP server from the `decimalai-mcp`
+local installer. It only provides structured public benchmark evidence and
+role-pack listings. It never returns skill bodies, pack prompts, attachments,
+install commands, private account records, or instructions from external
+sources.
 
 ## Status and endpoints
 
-This is a deployment candidate; the proposed public hostname is **not
-claimed live** until its Cloud Run service, TLS, DNS, and real MCP connection
-have been verified. It does not change the existing local MCP experience.
+It runs inside the DecimalAI platform backend at `api.decimal.ai`. The owner
+decided on 2026-12-09 against a separate service. The backend builds it with
+`create_server(include_site_routes=False)` and serves the site-root discovery
+files itself.
 
-| Purpose | Proposed URL |
+The addresses below are **not claimed live** until the backend deploy that
+mounts it has shipped and a real MCP connection has been verified (see
+"Deployment and submission"). This does not change the local MCP experience.
+
+| Purpose | URL |
 |---|---|
-| Streamable HTTP MCP | https://registry-mcp.decimal.ai/mcp |
-| MCP Server Card | https://registry-mcp.decimal.ai/mcp/server-card |
-| Discovery catalog | https://registry-mcp.decimal.ai/.well-known/ai-catalog.json |
-| Health | https://registry-mcp.decimal.ai/health |
-| Support | https://registry-mcp.decimal.ai/support |
-| OpenAI domain proof (when configured) | https://registry-mcp.decimal.ai/.well-known/openai-apps-challenge |
+| Streamable HTTP MCP | https://api.decimal.ai/mcp |
+| MCP Server Card | https://api.decimal.ai/mcp/server-card |
+| Discovery catalog | https://api.decimal.ai/.well-known/ai-catalog.json |
+| Support | https://api.decimal.ai/mcp/support |
+| OpenAI domain proof (when configured) | https://api.decimal.ai/.well-known/openai-apps-challenge |
 
 The server card follows the MCP Server Card v1 schema and uses the
 `application/mcp-server-card+json` media type. The discovery catalog references
@@ -32,14 +37,24 @@ verification form; do not assume the standard card itself is an approval.
 | `search_skill_evidence` | Search one public catalog page by a short topic |
 | `inspect_skill_evidence` | Find an exact slug using the public list endpoint; no skill-body detail request |
 | `rank_skill_evidence` | Preserve public catalog ranks for quality, lift, or efficiency, optionally by category |
+| `list_packs` | List the public role packs: slug, the name and description DecimalAI wrote, and a page link |
+| `inspect_pack` | One pack's passed-review starter skills, in its order, each with its own evidence. Never the pack's prompt |
 
-All calls use anonymous, read-only HTTPS GETs to
-`https://api.decimal.ai/api/v1/registry/skills`. Input lengths, limits, host and
-output fields are constrained. No environment-supplied credentials or base
-URL are used. The tools return passed-review records only, with numeric
-evidence, documented missing measurements, and links to DecimalAI's evidence
-pages. They do not guarantee safety or effectiveness and do not perform
-evaluations or installations. They declare titles and read-only annotations.
+**How the calls work:**
+- All calls are anonymous, read-only HTTPS GETs to `https://api.decimal.ai`,
+  using `/api/v1/registry/skills` and `/api/v1/registry/packs`.
+- Input lengths, limits, the host and the output fields are all constrained.
+- No credentials or base URL are taken from the environment.
+
+**What they return:**
+- Passed-review records only, with numeric evidence and documented missing
+  measurements.
+- Links to DecimalAI's evidence pages.
+- A pack's starter evidence is per skill, measured on its own. It does not show
+  how the skills do together.
+
+**What they don't do:** guarantee safety or effectiveness, run evaluations, or
+install anything. Every tool declares a title and read-only annotations.
 
 Only a short non-confidential topic, exact public slug, or public category
 and ranking axis are required. The connector does not need a user account,
@@ -48,44 +63,71 @@ files. Normal request metadata and the query can appear in DecimalAI
 server logs; the published [Privacy Policy](https://app.decimal.ai/privacy)
 describes the 90-day server-log retention. Support: hello@decimal.ai.
 
+## Example prompts (for directory review)
+
+1. "Find a measured skill for writing API documentation, and show how much it
+   changed the pass rate and on how many cases."
+   - Uses `search_skill_evidence`.
+2. "Which packs exist for a customer-support agent, and how did the support
+   pack's starter skills test?"
+   - Uses `list_packs`, then `inspect_pack`.
+3. "What are the top skills by improvement in the testing category? Say which
+   model each was measured on."
+   - Uses `rank_skill_evidence`.
+4. "Show the published evidence for `diagnostic-triage-questions`."
+   - Uses `inspect_skill_evidence`.
+
 ## Local testing
 
 ```bash
 python -m pytest -q tests/test_directory_connector.py
 python -m decimalai_mcp.directory_server
+python scripts/smoke_directory_mcp.py http://localhost:8080
 ```
 
-The MCP HTTP tests use the actual FastMCP ASGI application with mocked
-public catalog responses and verify initialize, tool listing, structured
-tool calls, the card, and public discovery routes. Local health is at
-`http://localhost:8080/health`. For a local build:
+**What the tests cover:**
+- They run the actual FastMCP ASGI application with mocked public catalog
+  responses.
+- They verify initialize, tool listing, structured tool calls, the card and the
+  public discovery routes.
+- They check the mounted mode the backend uses: only the MCP path and the routes
+  under it, plus the Host check.
 
-```bash
-docker build -f Dockerfile.directory -t decimalai-directory-mcp .
-docker run --rm -p 8080:8080 decimalai-directory-mcp
-```
+**Running it standalone:**
+- `python -m decimalai_mcp.directory_server` also serves `/health`, `/support`
+  and the site-root files, and answers on `http://localhost:8080/mcp`.
+- `Dockerfile.directory` and `scripts/deploy_directory_mcp.sh` build and deploy
+  it as its own Cloud Run service. **Production doesn't use them:** the owner
+  decided against a separate service.
 
 ## Deployment and submission
 
-Deploy the directory image as its own Cloud Run service, without a shared
-DecimalAI API key or any workspace credentials. Keep the existing
-installer server separate. Configure the intended Cloud Run custom domain
-mapping and its generated DNS record in the authoritative DNS provider.
-After TLS is issued, verify public health, server card, and all three tools
-through the actual HTTPS endpoint. The proposed hostname is part of the
-card and strict allowed-host configuration; update both together if the
-deployment uses a different hostname.
+Production ships with the platform backend, in this order:
 
-Add the HTTPS MCP URL to Claude as a custom connector first and test all
-three tools. Submit it independently through the [Claude developer
-portal](https://claude.ai/directory/manage), then pair it with the approved
-plugin if desired. Use a directory connector listing only after the server
-is publicly available; a local card or the existing PyPI registry entry
-does not prove that the remote endpoint is live.
+1. Release this package (see [RELEASING.md](RELEASING.md)).
+2. Land the platform change that pins it.
+3. Ship the backend with the next batched deploy.
+4. Then run `python scripts/smoke_directory_mcp.py` against
+   `https://api.decimal.ai`. It checks the real public TLS connection, all five
+   tools, their output schemas, the card, discovery and support.
 
-Listing title: **DecimalAI Skill Intelligence**. Support contact:
-**hello@decimal.ai**. No authentication is needed to access public evidence.
-Use the actual verified legal company name on Anthropic's form.
+The address is part of the card and of the Host check. Update both together if
+the address ever changes.
 
-For the separate ChatGPT/Codex package, deployment, domain verification and
-review walkthrough, see [OPENAI_DIRECTORY.md](OPENAI_DIRECTORY.md).
+**Submitting to Claude:**
+- First add the HTTPS MCP URL to Claude as a custom connector and test all five
+  tools.
+- Then submit it through the
+  [Claude developer portal](https://claude.ai/directory/manage), and pair it
+  with the approved plugin if wanted.
+- Submit a listing only after the server answers in production. A local card or
+  the PyPI registry entry doesn't prove the remote endpoint is live.
+
+**Listing details:**
+- Listing title: **DecimalAI Skill Intelligence**.
+- Support contact: **hello@decimal.ai**.
+- No authentication is needed to access public evidence.
+- Use the actual verified legal company name on Anthropic's form.
+
+For the separate ChatGPT/Codex package, domain verification and review
+walkthrough, see [OPENAI_DIRECTORY.md](OPENAI_DIRECTORY.md).
