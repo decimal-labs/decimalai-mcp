@@ -1,8 +1,9 @@
 """Contract tests for the OpenAI portable package and review metadata."""
-import importlib.util
 import json
 import re
 import struct
+import subprocess
+import sys
 from pathlib import Path
 from zipfile import ZipFile
 
@@ -13,10 +14,17 @@ ROOT = REPO / "openai-plugin" / "decimalai-skill-intelligence"
 pytestmark = pytest.mark.skipif(not ROOT.is_dir(), reason="OpenAI package is not part of the Python sdist")
 
 
-def test_manifest_and_connector_contract():
+def build(destination):
+    subprocess.run([sys.executable, str(REPO / "scripts/package_openai_plugin.py"), str(destination)], check=True)
+    return destination
+
+
+def test_manifest_and_connector_contract(tmp_path):
     from decimalai_mcp.directory_server import PUBLIC_ENDPOINT
 
-    manifest = json.loads((ROOT / "plugin.json").read_text())
+    with ZipFile(build(tmp_path / "openai.zip")) as archive:
+        manifest = json.loads(archive.read("plugin.json"))
+        mcp = json.loads(archive.read("mcp.json"))
     listing = manifest["extensions"]["com.openai"]["interface"]
     review = manifest["extensions"]["com.openai"]["review"]
     assert manifest["$schema"].endswith("/plugin.schema.json")
@@ -43,7 +51,6 @@ def test_manifest_and_connector_contract():
         assert case["description"] and case["prompt"] and case["expected_behavior"]
         assert set(case["tools_triggered"].split(", ")) <= {
             "search_skill_evidence", "inspect_skill_evidence", "rank_skill_evidence"}
-    mcp = json.loads((ROOT / "mcp.json").read_text())
     assert mcp["mcpServers"] == {"decimalai": {
         "type": "streamable-http", "url": PUBLIC_ENDPOINT,
         "extensions": {"com.openai": {"auth": {"type": "none"}}},
@@ -59,13 +66,16 @@ def test_skills_and_deterministic_zip(tmp_path):
         assert "WebFetch" not in skill and "Claude Code" not in skill
         assert "never send" in skill
     assert "Do not call any tool" in (ROOT / "skills/evaluation-plan/SKILL.md").read_text()
-    spec = importlib.util.spec_from_file_location("pack", REPO / "scripts/package_openai_plugin.py")
-    pack = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(pack)
-    first = pack.build(tmp_path / "first.zip")
-    second = pack.build(tmp_path / "second.zip")
+    first = build(tmp_path / "first.zip")
+    second = build(tmp_path / "second.zip")
     assert first.read_bytes() == second.read_bytes()
     with ZipFile(first) as archive:
         assert archive.testzip() is None
-        assert set(archive.namelist()) == set(pack.FILES)
+        assert set(archive.namelist()) == {
+            "plugin.json", "mcp.json", "README.md", "LICENSE", "assets/icon.png",
+            *(f"skills/{name}/SKILL.md" for name in names),
+        }
+        for name in names:
+            path = f"skills/{name}/SKILL.md"
+            assert archive.read(path) == (ROOT / path).read_bytes()
         assert all(not p.startswith(".") and ".." not in p.split("/") for p in archive.namelist())

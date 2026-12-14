@@ -3,14 +3,7 @@
   "mcpServers": {
     "decimalai": {
       "type": "streamable-http",
-      "url": "https://api.decimal.ai/mcp",
-      "extensions": {
-        "com.openai": {
-          "auth": {
-            "type": "none"
-          }
-        }
-      }
+      "url": "https://api.decimal.ai/mcp"
     }
   }
 }

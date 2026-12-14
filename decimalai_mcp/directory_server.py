@@ -24,7 +24,8 @@ from mcp.types import ToolAnnotations
 from starlette.requests import Request
 from starlette.responses import JSONResponse, PlainTextResponse
 
-from . import __version__, directory_api as api
+from . import __version__
+from . import directory_api as api
 
 DIRECTORY_VERSION = __version__
 # Served by the platform backend. Do not submit a listing that names this
@@ -117,6 +118,7 @@ def create_server(
     """
     path = endpoint_path(public_endpoint)
     host = urlsplit(public_endpoint).hostname
+    assert host is not None  # endpoint_path rejects URLs without a hostname
     hosts = list(allowed_hosts) if allowed_hosts is not None else [host, f"{host}:*", *LOCAL_HOSTS]
     challenge = None
     if include_site_routes:
@@ -152,7 +154,11 @@ def create_server(
         transport_security=TransportSecuritySettings(
             enable_dns_rebinding_protection=True,
             allowed_hosts=hosts,
-            allowed_origins=["https://claude.ai", "https://chatgpt.com", "http://localhost:*"],
+            allowed_origins=[
+                "https://claude.ai", "https://chatgpt.com",
+                "https://www.perplexity.ai", "https://enterprise.perplexity.ai",
+                "http://localhost:*",
+            ],
         ),
     )
     if hasattr(server, "_mcp_server"):

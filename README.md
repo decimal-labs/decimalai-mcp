@@ -17,6 +17,13 @@ and Server Card, see [DIRECTORY_CONNECTOR.md](DIRECTORY_CONNECTOR.md).
 It is a distinct server and does not expose the tools below that return skill
 instructions or installation files.
 
+**[Perplexity Computer](PERPLEXITY.md)** can import the five Skill Intelligence
+workflows from GitHub or a ZIP. For just the public lookup tools, add
+`https://api.decimal.ai/mcp` with Streamable HTTP and authentication **None**.
+No local server or DecimalAI key is needed.
+
+## Local registry server
+
 Gives any MCP client (Claude Desktop, Claude Code, Cursor, …) five read-only tools:
 
 | Tool | What it does |

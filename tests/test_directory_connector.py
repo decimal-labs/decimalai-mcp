@@ -306,6 +306,10 @@ def test_mounted_mode_serves_only_the_mcp_path_on_the_given_address(mock_registr
         assert client.get("/health").status_code == 404
         assert client.get("/.well-known/ai-catalog.json").status_code == 404
         assert client.post("/mcp", headers=headers, json=init).status_code == 200
+        for origin in ("https://www.perplexity.ai", "https://enterprise.perplexity.ai"):
+            assert client.post("/mcp", headers={**headers, "origin": origin}, json=init).status_code == 200
+        for origin in ("http://www.perplexity.ai", "https://other.perplexity.ai", "https://www.perplexity.ai.example"):
+            assert client.post("/mcp", headers={**headers, "origin": origin}, json=init).status_code == 403
         wrong_host = client.post("/mcp", headers={**headers, "host": "evil.example"}, json=init)
         assert wrong_host.status_code == 421
 
@@ -399,7 +403,8 @@ def test_openai_domain_challenge_and_support(monkeypatch):
         srv.create_server()
 
 
-def test_official_mcp_client_all_tools(mock_registry):
+@pytest.mark.parametrize("origin", [None, "https://www.perplexity.ai", "https://enterprise.perplexity.ai"])
+def test_official_mcp_client_all_tools(mock_registry, origin):
     """Exercise the real SDK client over HTTP and schema-valid structured results."""
     import anyio
     import jsonschema
@@ -413,7 +418,8 @@ def test_official_mcp_client_all_tools(mock_registry):
     async def exercise():
         async with app.router.lifespan_context(app):
             async with httpx.AsyncClient(
-                transport=httpx.ASGITransport(app=app), base_url=srv.PUBLIC_ORIGIN
+                transport=httpx.ASGITransport(app=app), base_url=srv.PUBLIC_ORIGIN,
+                headers={"Origin": origin} if origin else {},
             ) as http:
                 async with streamable_http_client(srv.PUBLIC_ENDPOINT, http_client=http) as (read, write, _):
                     async with ClientSession(read, write) as session:

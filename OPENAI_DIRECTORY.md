@@ -8,6 +8,15 @@ plans; no embedded UI is required.
 
 ## Local package and tests
 
+Use the OpenAI builder below for submission. The shared
+[`openai-plugin/decimalai-skill-intelligence`](openai-plugin/decimalai-skill-intelligence)
+folder is a portable [Agent Plugin](https://agent-plugins.org/) shared with
+[Perplexity Computer](PERPLEXITY.md). The builder adds
+[`com.openai.json`](openai-plugin/com.openai.json) and the
+[required OpenAI authentication declaration](https://developers.openai.com/plugins/build/plugins)
+to the two manifests in the ZIP. Keep these additions out of the shared
+folder and avoid submitting a manual ZIP of that folder to OpenAI.
+
 ```sh
 python -m pytest -q tests
 python scripts/package_openai_plugin.py /tmp/decimalai-skill-intelligence-0.3.0.zip

@@ -1,34 +1,29 @@
-"""Build a deterministic ZIP containing only the reviewed distribution files."""
+"""Build the OpenAI submission ZIP by adding its review metadata to the portable plugin."""
 from __future__ import annotations
 
 import argparse
 import json
 from pathlib import Path
-from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
-ROOT = Path(__file__).resolve().parents[1] / "openai-plugin" / "decimalai-skill-intelligence"
-WORKFLOWS = ("search", "compare", "recommend", "leaderboard", "evaluation-plan")
-FILES = (
-    "plugin.json", "mcp.json", "README.md", "LICENSE", "assets/icon.png",
-    *(f"skills/{name}/SKILL.md" for name in WORKFLOWS),
-)
+from package_plugin import ROOT, read_package, write_zip
 
 
 def build(destination: Path) -> Path:
-    destination = destination.resolve()
-    manifest = json.loads((ROOT / "plugin.json").read_text())
-    assert manifest["name"] == "decimalai-skill-intelligence"
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    with ZipFile(destination, "w", compression=ZIP_DEFLATED) as archive:
-        for relative in sorted(FILES):
-            path = ROOT / relative
-            if not path.is_file() or path.is_symlink() or not path.resolve().is_relative_to(ROOT.resolve()):
-                raise ValueError(f"Unexpected package file: {relative}")
-            info = ZipInfo(relative, date_time=(2026, 12, 3, 0, 0, 0))
-            info.compress_type = ZIP_DEFLATED
-            info.external_attr = 0o100644 << 16
-            archive.writestr(info, path.read_bytes())
-    return destination
+    files = read_package()
+    manifest = json.loads(files["plugin.json"])
+    if manifest["name"] != "decimalai-skill-intelligence":
+        raise ValueError("Unexpected plugin name")
+    metadata = ROOT.parent / "com.openai.json"
+    if metadata.is_symlink():
+        raise ValueError("Unexpected symlink for OpenAI metadata")
+    manifest["extensions"] = {"com.openai": json.loads(metadata.read_bytes())}
+    # OpenAI requires explicit auth on the server. The portable MCP schema
+    # disallows extensions there, so add it only to the submission archive.
+    mcp = json.loads(files["mcp.json"])
+    mcp["mcpServers"]["decimalai"]["extensions"] = {"com.openai": {"auth": {"type": "none"}}}
+    for filename, data in (("plugin.json", manifest), ("mcp.json", mcp)):
+        files[filename] = (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode()
+    return write_zip(destination, files)
 
 
 if __name__ == "__main__":

@@ -13,9 +13,10 @@ decided on 2026-12-09 against a separate service. The backend builds it with
 `create_server(include_site_routes=False)` and serves the site-root discovery
 files itself.
 
-The addresses below are **not claimed live** until the backend deploy that
-mounts it has shipped and a real MCP connection has been verified (see
-"Deployment and submission"). This does not change the local MCP experience.
+The public service and all five tools were verified with the MCP SDK on
+2026-12-15. For [Perplexity Computer](PERPLEXITY.md), use this endpoint
+directly or import the plugin. Client installation and catalog review are
+separate checks.
 
 | Purpose | URL |
 |---|---|
