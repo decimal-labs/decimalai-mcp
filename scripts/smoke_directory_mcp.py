@@ -6,11 +6,12 @@ smoke a local run, for example `python scripts/smoke_directory_mcp.py http://loc
 """
 import asyncio
 import sys
+from functools import partial
 
 import httpx
 import jsonschema
 from mcp import ClientSession
-from mcp.client.streamable_http import streamable_http_client
+from mcp.client import streamable_http
 
 ORIGIN = sys.argv[1].rstrip("/") if len(sys.argv) > 1 else "https://api.decimal.ai"
 TOOLS = {
@@ -25,7 +26,15 @@ async def smoke():
             response = await http.get(ORIGIN + route)
             response.raise_for_status()
             print(f"{route}: HTTP {response.status_code}")
-        async with streamable_http_client(ORIGIN + "/mcp", http_client=http) as (read, write, _):
+        if hasattr(streamable_http, "streamable_http_client"):
+            client = streamable_http.streamable_http_client(ORIGIN + "/mcp", http_client=http)
+        else:
+            # MCP 1.22 takes a factory and manages its own client.
+            client = streamable_http.streamablehttp_client(
+                ORIGIN + "/mcp", timeout=60,
+                httpx_client_factory=partial(httpx.AsyncClient, follow_redirects=False),
+            )
+        async with client as (read, write, _):
             async with ClientSession(read, write) as session:
                 info = await session.initialize()
                 assert info.serverInfo.name == "ai.decimal/skill-intelligence"
@@ -35,9 +44,11 @@ async def smoke():
                 for tool in tools.values():
                     assert tool.annotations.readOnlyHint is True
                     assert tool.annotations.destructiveHint is False
+                    assert tool.annotations.idempotentHint is True
                     assert tool.annotations.openWorldHint is True
 
                 async def call(name, args):
+                    jsonschema.validate(args, tools[name].inputSchema)
                     result = await session.call_tool(name, args)
                     assert not result.isError, f"{name}: error"
                     jsonschema.validate(result.structuredContent, tools[name].outputSchema)
@@ -53,12 +64,18 @@ async def smoke():
                 if not rows:
                     rows = await evidence("search_skill_evidence", {"topic": "python testing"})
                 assert rows, "No search results; cannot verify exact evidence lookup"
-                assert await evidence("inspect_skill_evidence", {"slug": rows[0]["slug"]})
-                assert await evidence("rank_skill_evidence", {"axis": "lift"})
+                slug = rows[0]["slug"]
+                exact = await evidence("inspect_skill_evidence", {"slug": slug})
+                assert [item["slug"] for item in exact] == [slug]
+                ranked = await evidence("rank_skill_evidence", {"axis": "lift"})
+                assert ranked and all(r["benchmark"]["lift_percentage_points"] > 0 for r in ranked)
+                ranks = [r["registry_rank"] for r in ranked]
+                assert ranks == sorted(set(ranks))
                 packs = (await call("list_packs", {}))["items"]
                 assert packs, "No packs listed"
                 print(f"list_packs: {len(packs)} packs")
                 detail = await call("inspect_pack", {"slug": packs[0]["slug"]})
+                assert detail["slug"] == packs[0]["slug"]
                 assert all(s["safety_review"] == "passed" for s in detail["starter_skills"])
                 print(f"inspect_pack {detail['slug']}: {len(detail['starter_skills'])} starter skills")
 

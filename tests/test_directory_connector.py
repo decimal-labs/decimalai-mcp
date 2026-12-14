@@ -406,10 +406,14 @@ def test_openai_domain_challenge_and_support(monkeypatch):
 @pytest.mark.parametrize("origin", [None, "https://www.perplexity.ai", "https://enterprise.perplexity.ai"])
 def test_official_mcp_client_all_tools(mock_registry, origin):
     """Exercise the real SDK client over HTTP and schema-valid structured results."""
+    from contextlib import AsyncExitStack
+    from functools import partial
+
     import anyio
     import jsonschema
     from mcp import ClientSession
-    from mcp.client.streamable_http import streamable_http_client
+    from mcp.client import streamable_http
+
     from decimalai_mcp import directory_server as srv
 
     upstream = mock_registry(items=[item()], packs=[pack()], details={"support": pack()})
@@ -417,11 +421,18 @@ def test_official_mcp_client_all_tools(mock_registry, origin):
 
     async def exercise():
         async with app.router.lifespan_context(app):
-            async with httpx.AsyncClient(
-                transport=httpx.ASGITransport(app=app), base_url=srv.PUBLIC_ORIGIN,
-                headers={"Origin": origin} if origin else {},
-            ) as http:
-                async with streamable_http_client(srv.PUBLIC_ENDPOINT, http_client=http) as (read, write, _):
+            factory = partial(httpx.AsyncClient, transport=httpx.ASGITransport(app=app), base_url=srv.PUBLIC_ORIGIN)
+            headers = {"Origin": origin} if origin else {}
+            async with AsyncExitStack() as stack:
+                if hasattr(streamable_http, "streamable_http_client"):
+                    http = await stack.enter_async_context(factory(headers=headers))
+                    client = streamable_http.streamable_http_client(srv.PUBLIC_ENDPOINT, http_client=http)
+                else:
+                    # MCP 1.22 owns its HTTP client. Keep the same in-process transport.
+                    client = streamable_http.streamablehttp_client(
+                        srv.PUBLIC_ENDPOINT, headers=headers, httpx_client_factory=factory,
+                    )
+                async with client as (read, write, _):
                     async with ClientSession(read, write) as session:
                         initialized = await session.initialize()
                         assert initialized.serverInfo.version == srv.DIRECTORY_VERSION
