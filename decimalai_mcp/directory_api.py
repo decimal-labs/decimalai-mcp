@@ -50,6 +50,14 @@ class CatalogError(ValueError):
     """Safe, user-facing catalog error (no upstream response or credentials)."""
 
 
+class CatalogUnavailable(CatalogError):
+    """A terminal dependency error. The caller cannot fix it by changing arguments."""
+
+    def __init__(self, message: str, *, status: int | None = None):
+        super().__init__(message)
+        self.status = status
+
+
 class BenchmarkEvidence(BaseModel):
     completed_date: str
     model: str | None = None
@@ -92,8 +100,8 @@ class PackSummary(BaseModel):
 class PackList(BaseModel):
     items: list[PackSummary]
     note: str = (
-        "Role packs are starting sets of skills for one kind of agent. Use "
-        "inspect_pack with a slug to see its starter skills' published evidence."
+        "Role packs are starting sets of skills for one kind of agent. "
+        "Each starter skill has its own evidence, with no combined pack measurement."
     )
 
 
@@ -121,22 +129,26 @@ def _get(path: str, params: dict[str, Any] | None = None, *, not_found: str | No
                 if response.status_code == 404 and not_found:
                     raise CatalogError(not_found)
                 if response.status_code != 200:
-                    raise CatalogError(f"Public catalog returned HTTP {response.status_code}.")
+                    raise CatalogUnavailable(
+                        f"Public catalog returned HTTP {response.status_code}.", status=response.status_code,
+                    )
                 data = bytearray()
                 for chunk in response.iter_bytes():
                     data.extend(chunk)
                     if len(data) > MAX_BYTES:
-                        raise CatalogError("Public catalog response exceeded its size limit.")
+                        raise CatalogUnavailable("Public catalog response exceeded its size limit.")
                 return json.loads(data)
+    except httpx.TimeoutException:
+        raise CatalogUnavailable("The public catalog request timed out.", status=504) from None
     except (httpx.HTTPError, UnicodeError, ValueError, RecursionError) as exc:
         if isinstance(exc, CatalogError):
             raise
-        raise CatalogError("Could not retrieve usable public catalog metadata.") from None
+        raise CatalogUnavailable("Could not retrieve usable public catalog metadata.") from None
 
 
 def _items(doc: Any) -> list:
     if not isinstance(doc, dict) or not isinstance(doc.get("items"), list):
-        raise CatalogError("Public catalog returned an unexpected response.")
+        raise CatalogUnavailable("Public catalog returned an unexpected response.")
     return doc["items"]
 
 
@@ -280,7 +292,7 @@ def ranked(axis: Axis = "quality", category: str | None = None, limit: int = MAX
     params = {"sort": AXES[axis], "limit": _RANK_SCAN_LIMIT, "view": "ranks", "include_unsafe": "false"}
     if category:
         params["category"] = category
-    items = []
+    items: list[SkillEvidence] = []
     for row in _rows(params, _RANK_SCAN_LIMIT, category):
         if len(items) >= limit:
             break
@@ -344,7 +356,7 @@ def inspect_pack(slug: str) -> PackDetail:
     doc = _get(f"{PACKS_PATH}/{slug}",
                not_found="No public pack has that slug. Use list_packs for the exact slugs.")
     if not isinstance(doc, dict) or doc.get("slug") != slug:
-        raise CatalogError("Public catalog returned an unexpected response.")
+        raise CatalogUnavailable("Public catalog returned an unexpected response.")
     raw_starters = doc.get("starter_skills")
     starters, seen = [], set()
     for raw in raw_starters if isinstance(raw_starters, list) else []:

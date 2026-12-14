@@ -22,6 +22,10 @@ workflows from GitHub or a ZIP. For just the public lookup tools, add
 `https://api.decimal.ai/mcp` with Streamable HTTP and authentication **None**.
 No local server or DecimalAI key is needed.
 
+For Google Gemini, install the [Gemini CLI extension](gemini-extension/decimalai-skill-intelligence)
+or follow the [Gemini Apps and API guide](https://docs.decimal.ai/guides/gemini).
+The [Connected Console review packet](GEMINI_DIRECTORY.md) covers verification and distribution.
+
 ## Local registry server
 
 Gives any MCP client (Claude Desktop, Claude Code, Cursor, …) five read-only tools:

@@ -8,6 +8,8 @@ sources.
 
 ## Status and endpoints
 
+See the [Gemini review packet](GEMINI_DIRECTORY.md) for Connected Apps and CLI distribution.
+
 It runs inside the DecimalAI platform backend at `api.decimal.ai`. The owner
 decided on 2026-12-09 against a separate service. The backend builds it with
 `create_server(include_site_routes=False)` and serves the site-root discovery
@@ -24,6 +26,7 @@ separate checks.
 | MCP Server Card | https://api.decimal.ai/mcp/server-card |
 | Discovery catalog | https://api.decimal.ai/.well-known/ai-catalog.json |
 | Support | https://api.decimal.ai/mcp/support |
+| Google domain proof (when configured) | https://api.decimal.ai/.well-known/google-connected-apps |
 | OpenAI domain proof (when configured) | https://api.decimal.ai/.well-known/openai-apps-challenge |
 
 The server card follows the MCP Server Card v1 schema and uses the

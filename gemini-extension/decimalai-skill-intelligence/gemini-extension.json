@@ -1,0 +1,18 @@
+{
+  "name": "decimalai-skill-intelligence",
+  "version": "0.1.0",
+  "description": "Look up public agent skill benchmarks and role packs, compare results, shortlist skills and plan paired evaluations.",
+  "contextFileName": "GEMINI.md",
+  "mcpServers": {
+    "decimalai": {
+      "httpUrl": "https://api.decimal.ai/mcp",
+      "includeTools": [
+        "search_skill_evidence",
+        "inspect_skill_evidence",
+        "rank_skill_evidence",
+        "list_packs",
+        "inspect_pack"
+      ]
+    }
+  }
+}

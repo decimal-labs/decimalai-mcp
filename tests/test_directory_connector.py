@@ -305,6 +305,7 @@ def test_mounted_mode_serves_only_the_mcp_path_on_the_given_address(mock_registr
         assert "hello@decimal.ai" in client.get("/mcp/support").text
         assert client.get("/health").status_code == 404
         assert client.get("/.well-known/ai-catalog.json").status_code == 404
+        assert client.get("/.well-known/google-connected-apps").status_code == 404
         assert client.post("/mcp", headers=headers, json=init).status_code == 200
         for origin in ("https://www.perplexity.ai", "https://enterprise.perplexity.ai"):
             assert client.post("/mcp", headers={**headers, "origin": origin}, json=init).status_code == 200
@@ -403,7 +404,7 @@ def test_openai_domain_challenge_and_support(monkeypatch):
         srv.create_server()
 
 
-@pytest.mark.parametrize("origin", [None, "https://www.perplexity.ai", "https://enterprise.perplexity.ai"])
+@pytest.mark.parametrize("origin", [None, "https://gemini.google.com", "https://www.perplexity.ai", "https://enterprise.perplexity.ai"])
 def test_official_mcp_client_all_tools(mock_registry, origin):
     """Exercise the real SDK client over HTTP and schema-valid structured results."""
     from contextlib import AsyncExitStack
@@ -449,6 +450,8 @@ def test_official_mcp_client_all_tools(mock_registry, origin):
                             result = await session.call_tool(name, args)
                             assert not result.isError, result
                             content = result.structuredContent
+                            text, = result.content
+                            assert text.type == "text" and json.loads(text.text) == content
                             if name == "list_packs":
                                 assert content["items"][0]["slug"] == "support"
                             elif name == "inspect_pack":
@@ -462,3 +465,55 @@ def test_official_mcp_client_all_tools(mock_registry, origin):
                         assert unknown.isError
     anyio.run(exercise)
     assert len(upstream) == 5
+
+
+def test_connected_apps_standalone_proof_and_transport(monkeypatch):
+    from starlette.testclient import TestClient
+    from decimalai_mcp import directory_server as srv
+
+    path = "/.well-known/google-connected-apps"
+    monkeypatch.delenv("GOOGLE_CONNECTED_APPS_CHALLENGE", raising=False)
+    with TestClient(srv.create_server().streamable_http_app(), base_url=srv.PUBLIC_ORIGIN) as client:
+        assert client.get(path).status_code == 404
+    monkeypatch.setenv("GOOGLE_CONNECTED_APPS_CHALLENGE", "google-proof")
+    with TestClient(srv.create_server().streamable_http_app(), base_url=srv.PUBLIC_ORIGIN) as client:
+        proof = client.get(path, follow_redirects=False)
+        assert proof.status_code == 200
+        assert proof.headers["cache-control"] == "no-store"
+        assert proof.json() == {"verification_tokens": ["google-proof"]}
+        headers = {"accept": "application/json, text/event-stream", "origin": "https://gemini.google.com"}
+        init = {"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                "params": {"protocolVersion": "2025-11-25", "capabilities": {},
+                           "clientInfo": {"name": "test", "version": "1"}}}
+        result = client.post("/mcp", json=init, headers=headers).json()["result"]
+        # 1.22 negotiates June. Current releases must negotiate November.
+        from mcp.types import LATEST_PROTOCOL_VERSION
+        assert result["protocolVersion"] == min("2025-11-25", LATEST_PROTOCOL_VERSION)
+        assert result["protocolVersion"] in {"2025-06-18", "2025-11-25"}
+        headers["origin"] += ".example.org"
+        assert client.post("/mcp", json=init, headers=headers).status_code == 403
+    monkeypatch.setenv("GOOGLE_CONNECTED_APPS_CHALLENGE", "bad token")
+    srv.create_server(include_site_routes=False)
+    with pytest.raises(ValueError, match="GOOGLE_CONNECTED_APPS_CHALLENGE"):
+        srv.create_server()
+
+
+@pytest.mark.parametrize(("status", "code"), [(429, -32300), (504, -32500), (503, -32502)])
+def test_terminal_catalog_failures_are_rpc_errors_only_for_that_request(mock_catalog, status, code):
+    from starlette.testclient import TestClient
+    from decimalai_mcp import directory_server as srv
+
+    mock_catalog(status=status, content=b"UNTRUSTED_UPSTREAM_DETAILS")
+    app = srv.create_server().streamable_http_app()
+    call = {"jsonrpc": "2.0", "id": 4, "method": "tools/call",
+            "params": {"name": "search_skill_evidence", "arguments": {"topic": "python testing"}}}
+    headers = {"accept": "application/json, text/event-stream"}
+    with TestClient(app, base_url=srv.PUBLIC_ORIGIN, headers=headers) as client:
+        failure = client.post("/mcp", json=call)
+        assert failure.json()["error"]["code"] == code
+        assert "UNTRUSTED_" not in failure.text
+        mock_catalog([item()])
+        success = client.post("/mcp", json=call).json()
+        assert success["result"]["structuredContent"]["items"][0]["slug"] == "python-testing"
+        call["params"]["arguments"] = {"topic": "!"}
+        assert client.post("/mcp", json=call).json()["result"]["isError"]

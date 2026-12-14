@@ -5,6 +5,7 @@ backend there, not to this server. Pass another origin as the first argument to
 smoke a local run, for example `python scripts/smoke_directory_mcp.py http://localhost:8080`.
 """
 import asyncio
+import json
 import sys
 from functools import partial
 
@@ -38,7 +39,8 @@ async def smoke():
             async with ClientSession(read, write) as session:
                 info = await session.initialize()
                 assert info.serverInfo.name == "ai.decimal/skill-intelligence"
-                print(f"MCP: {info.serverInfo.name} {info.serverInfo.version}")
+                assert info.instructions
+                print(f"MCP: {info.serverInfo.name} {info.serverInfo.version} ({info.protocolVersion})")
                 tools = {tool.name: tool for tool in (await session.list_tools()).tools}
                 assert set(tools) == TOOLS
                 for tool in tools.values():
@@ -51,6 +53,9 @@ async def smoke():
                     jsonschema.validate(args, tools[name].inputSchema)
                     result = await session.call_tool(name, args)
                     assert not result.isError, f"{name}: error"
+                    # Connected Apps reads JSON from TextContent, even with an output schema.
+                    text, = result.content
+                    assert text.type == "text" and json.loads(text.text) == result.structuredContent, name
                     jsonschema.validate(result.structuredContent, tools[name].outputSchema)
                     return result.structuredContent
 

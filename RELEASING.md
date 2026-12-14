@@ -28,21 +28,21 @@ upload step, after the tag already exists.
 | Tests | CI — `publish.yml` `test` job | unit + contract tests on Python 3.10–3.13 | yes (before the upload step) |
 | Version ↔ tag match | CI — `publish` job | `pyproject.toml` version == `v<tag>` | yes |
 | `mcp-name` marker | CI — `publish` job | `README.md` contains `mcp-name: <server.json name>` | yes |
-| Live registry smoke | **Local — see below** | the three tools against production | yes — run it yourself first |
+| Live registry smoke | **Local — see below** | the registry and five directory tools against production | yes — run it yourself first |
 
 Unlike `decimalai`, there is no live-LLM gate: this server makes **no model calls**. It is a read-only HTTP
-client over the public registry API, so the meaningful pre-release check is that the three tools still return
+client over the public registry API, so the meaningful pre-release check is that the registry and directory tools return
 sane output against production.
 
 ## Versioning model
 
-The version lives in **several places that must match**:
+The version lives in **several places that must match**. After a bump, run `uv lock` to sync the project version.
 
 | Number | Lives in | Kept in step by |
 |---|---|---|
 | `version` | `pyproject.toml` | CI — asserted against the release tag |
 | `__version__` | `decimalai_mcp/__init__.py` | by hand |
-| `User-Agent` string | `decimalai_mcp/api.py` | by hand |
+| `User-Agent` string | `decimalai_mcp/api.py` | derived from `__version__`, checked by `test_user_agents_match_package_version` |
 | `version` and `packages[0].version` | `server.json` | by hand |
 
 Bump **all** of them to the same SemVer string. Only the `pyproject.toml` value is machine-checked, so
@@ -52,25 +52,24 @@ an older release than the one you just shipped. (That is not hypothetical: at 0.
 files and the `api.py` User-Agent were still on 0.1.0.)
 
 Check the whole set in one shot. Take the version from `pyproject.toml` (the one CI asserts) and
-require **four** hits in the hand-maintained sites — `__init__.py` 1, `api.py` 1, and 2 in
-`server.json`. A count other than four means a site drifted or a new one appeared (add it to the
-table above). *(This was six while a second `server.io-github.json` existed; that file was removed
-when the server moved to a single MCP namespace, taking two hits with it.)*
+require **three** hits in the hand-maintained sites — `__init__.py` 1 and 2 in
+`server.json`. A count other than three means a site drifted or a new one appeared (add it to the
+table above).
 
 ```bash
 V=$(python -c "import tomllib;print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])")
-git grep -nF "$V" -- decimalai_mcp/__init__.py decimalai_mcp/api.py server.json
+git grep -nF "$V" -- decimalai_mcp/__init__.py server.json
 ```
 
 ## Release steps
 
 ```bash
-# 1. Bump EVERY version site in the table above, commit — four files, five sites:
+# 1. Bump EVERY version site in the table above, commit — including the project lock:
 #    pyproject.toml:            version = "0.2.0"
 #    decimalai_mcp/__init__.py: __version__ = "0.2.0"
-#    decimalai_mcp/api.py:      User-Agent "decimalai-mcp/0.2.0"
+#    uv.lock:                   run uv lock
 #    server.json: "version" AND packages[0].version
-#    Then re-run the four-hit grep above.
+#    Then re-run the three-hit grep above.
 
 # 2. Tests green locally, on the pinned mcp.
 pip install -e ".[dev]" && pytest tests/ -v
@@ -83,6 +82,9 @@ assert "playwright-cli" in api.get_skill("playwright-cli")
 assert api.get_leaderboard(limit=3)
 print("live smoke OK")
 PY
+
+# Verify the separate public directory connector as well.
+python scripts/smoke_directory_mcp.py
 
 # 4. The cap is load-bearing — confirm the resolved mcp still has FastMCP.
 python -c "from mcp.server.fastmcp import FastMCP; import decimalai_mcp.server; print('FastMCP OK')"

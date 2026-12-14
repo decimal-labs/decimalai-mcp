@@ -14,13 +14,15 @@ from __future__ import annotations
 
 import functools
 import os
+from contextvars import ContextVar
 from typing import Callable, Iterable, TypeVar
 from urllib.parse import urlsplit
 
 import anyio
 from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
-from mcp.types import ToolAnnotations
+from mcp.shared.exceptions import McpError
+from mcp.types import CallToolRequest, ErrorData, ToolAnnotations
 from starlette.requests import Request
 from starlette.responses import JSONResponse, PlainTextResponse
 
@@ -40,8 +42,38 @@ LOCAL_HOSTS = ("localhost", "localhost:*", "127.0.0.1", "127.0.0.1:*")
 T = TypeVar("T")
 
 
+# FastMCP 1.x catches *all* ordinary exceptions inside its call_tool handler,
+# even McpError. Keep the typed failure local to this request so we can raise
+# it at the JSON-RPC boundary without parsing or echoing model-visible text.
+_terminal_error: ContextVar[ErrorData | None] = ContextVar("catalog_error", default=None)
+
+
 async def _off_loop(func: Callable[..., T], *args, **kwargs) -> T:
-    return await anyio.to_thread.run_sync(functools.partial(func, *args, **kwargs))
+    try:
+        return await anyio.to_thread.run_sync(functools.partial(func, *args, **kwargs))
+    except api.CatalogUnavailable as exc:
+        # Connected Apps integration standards, MCP error handling.
+        code = {429: -32300, 408: -32500, 504: -32500}.get(exc.status or 0, -32502)
+        _terminal_error.set(ErrorData(code=code, message=str(exc)))
+        raise
+
+
+def _install_error_handler(server: FastMCP) -> None:
+    handlers = server._mcp_server.request_handlers
+    call_tool = handlers[CallToolRequest]
+
+    async def dispatch(request: CallToolRequest):
+        token = _terminal_error.set(None)
+        try:
+            response = await call_tool(request)
+            failure = _terminal_error.get()
+            if failure is not None:
+                raise McpError(failure)
+            return response
+        finally:
+            _terminal_error.reset(token)
+
+    handlers[CallToolRequest] = dispatch
 
 
 def endpoint_path(public_endpoint: str = PUBLIC_ENDPOINT) -> str:
@@ -120,16 +152,18 @@ def create_server(
     host = urlsplit(public_endpoint).hostname
     assert host is not None  # endpoint_path rejects URLs without a hostname
     hosts = list(allowed_hosts) if allowed_hosts is not None else [host, f"{host}:*", *LOCAL_HOSTS]
-    challenge = None
+    challenge = google_challenge = None
     if include_site_routes:
         # The portal issues a public domain-ownership proof after draft creation.
         # Keep it outside source/ZIPs and serve the exact value, never a placeholder.
         challenge = os.environ.get("OPENAI_APPS_CHALLENGE")
-        if challenge is not None and (
-            not challenge or len(challenge) > 4096 or not challenge.isascii()
-            or any(ord(c) <= 32 or ord(c) >= 127 for c in challenge)
-        ):
-            raise ValueError("OPENAI_APPS_CHALLENGE must be the exact nonempty portal token.")
+        google_challenge = os.environ.get("GOOGLE_CONNECTED_APPS_CHALLENGE")
+        for name, token in (("OPENAI_APPS_CHALLENGE", challenge),
+                            ("GOOGLE_CONNECTED_APPS_CHALLENGE", google_challenge)):
+            if token is not None and (
+                not token or len(token) > 4096 or any(not 32 < ord(c) < 127 for c in token)
+            ):
+                raise ValueError(f"{name} must be the exact nonempty portal token.")
     try:
         from mcp.server.fastmcp.server import Settings as _FastMCPSettings
         _FastMCPSettings.model_rebuild()
@@ -155,7 +189,7 @@ def create_server(
             enable_dns_rebinding_protection=True,
             allowed_hosts=hosts,
             allowed_origins=[
-                "https://claude.ai", "https://chatgpt.com",
+                "https://claude.ai", "https://chatgpt.com", "https://gemini.google.com",
                 "https://www.perplexity.ai", "https://enterprise.perplexity.ai",
                 "http://localhost:*",
             ],
@@ -163,6 +197,7 @@ def create_server(
     )
     if hasattr(server, "_mcp_server"):
         server._mcp_server.version = DIRECTORY_VERSION
+        _install_error_handler(server)
 
     @server.tool(title="Search public skill evidence", annotations=_read_only("Search public skill evidence"))
     async def search_skill_evidence(
@@ -172,7 +207,12 @@ def create_server(
 
         Returns passed-review public skill evidence, measured model, lift, evidence
         counts, quality score and links. Null means unavailable, not zero. No skill
-        contents or downloads. Category is an optional exact public category.
+        contents or downloads.
+
+        Args:
+            topic: Generic public topic, 2–100 characters. Never send code or personal data.
+            limit: Number of records, 1–8.
+            category: Optional exact public category slug. Omit when unknown.
         """
         return await _off_loop(api.search, topic, limit, category)
 
@@ -196,6 +236,11 @@ def create_server(
         evidence the ranking needs, with the server's original ranks preserved;
         it is not a comprehensive head-to-head comparison. Efficiency requires
         nonnegative correctness lift on the reported benchmark.
+
+        Args:
+            axis: quality for SkillScore, lift for positive improvement, efficiency for token savings.
+            category: Optional exact public category slug. Omit when unknown.
+            limit: Number of records, 1–8.
         """
         return await _off_loop(api.ranked, axis, category, limit)
 
@@ -239,6 +284,13 @@ def create_server(
         if challenge is None:
             return PlainTextResponse("Not configured", status_code=404, headers={"Cache-Control": "no-store"})
         return PlainTextResponse(challenge, headers={"Cache-Control": "no-store"})
+
+    @server.custom_route("/.well-known/google-connected-apps", methods=["GET"])
+    async def _google_challenge(_: Request) -> JSONResponse:
+        headers = {"Cache-Control": "no-store"}
+        if google_challenge is None:
+            return JSONResponse({"detail": "Not configured"}, status_code=404, headers=headers)
+        return JSONResponse({"verification_tokens": [google_challenge]}, headers=headers)
 
     @server.custom_route("/support", methods=["GET"])
     async def _support(_: Request) -> PlainTextResponse:

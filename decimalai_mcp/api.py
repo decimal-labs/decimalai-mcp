@@ -28,8 +28,6 @@ from __future__ import annotations
 
 import hashlib
 import os
-
-from . import __version__
 import re
 import shlex
 import threading
@@ -38,6 +36,8 @@ from typing import Any, Optional
 from urllib.parse import quote
 
 import httpx
+
+from . import __version__
 
 DEFAULT_BASE_URL = "https://api.decimal.ai"
 
