@@ -1,7 +1,7 @@
 """Dedicated directory-compatible public evidence MCP server.
 
 Production runs it inside the DecimalAI platform backend at
-https://api.decimal.ai/mcp (owner, 2026-12-09: no separate service). The
+https://api.decimal.ai/mcp, not as a separate service. The
 backend builds it with ``create_server(include_site_routes=False)`` and serves
 the site-root discovery files itself. ``python -m decimalai_mcp.directory_server``
 still runs it standalone, for local testing.

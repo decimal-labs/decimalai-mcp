@@ -79,7 +79,7 @@ Compare documentation writing skills with DecimalAI Skill Intelligence and show 
   from missing values. Different tasks or models prevent controlled comparisons.
   A passed review cannot guarantee safety. Pack results are per starter only.
 
-## Founder checklist
+## Submission checklist
 
 1. Test the public URL in [Developer Mode](https://gemini.google.com/devmode).
    Choose **Create new**, enter the URL, leave credentials blank and personally

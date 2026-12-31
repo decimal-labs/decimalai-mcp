@@ -10,8 +10,8 @@ sources.
 
 See the [Gemini review packet](GEMINI_DIRECTORY.md) for Connected Apps and CLI distribution.
 
-It runs inside the DecimalAI platform backend at `api.decimal.ai`. The owner
-decided on 2026-12-09 against a separate service. The backend builds it with
+It runs inside the DecimalAI platform backend at `api.decimal.ai`, not as a
+separate service. The backend builds it with
 `create_server(include_site_routes=False)` and serves the site-root discovery
 files itself.
 
@@ -101,8 +101,8 @@ python scripts/smoke_directory_mcp.py http://localhost:8080
 - `python -m decimalai_mcp.directory_server` also serves `/health`, `/support`
   and the site-root files, and answers on `http://localhost:8080/mcp`.
 - `Dockerfile.directory` and `scripts/deploy_directory_mcp.sh` build and deploy
-  it as its own Cloud Run service. **Production doesn't use them:** the owner
-  decided against a separate service.
+  it as its own Cloud Run service. **Production doesn't use them:** it runs
+  inside the platform backend.
 
 ## Deployment and submission
 
