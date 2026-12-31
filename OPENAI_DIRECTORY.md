@@ -24,13 +24,13 @@ python scripts/package_openai_plugin.py /tmp/decimalai-skill-intelligence-0.3.0.
 
 The ZIP contains the portable manifest, MCP configuration, icons, five skills,
 five positive and three negative reviewer cases, starter prompts, privacy and
-terms links, release notes and business contact. Publisher name: DecimalAI LLC
-(match against the verified OpenAI business identity).
+terms links, release notes and business contact. Publisher name: DecimalAI
+(must match the verified OpenAI business identity).
 
 ## Deploy and test
 
-The server runs inside the platform backend at `https://api.decimal.ai/mcp`
-(owner, 2026-12-09: no separate service). OpenAI fixes a published plugin's MCP
+The server runs inside the platform backend at `https://api.decimal.ai/mcp`,
+not as a separate service. OpenAI fixes a published plugin's MCP
 scheme, host and port, so this is the address to submit.
 
 1. Release this package, land the platform change that pins it, and ship the

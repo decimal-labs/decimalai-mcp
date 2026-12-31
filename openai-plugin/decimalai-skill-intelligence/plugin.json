@@ -4,7 +4,7 @@
   "version": "0.3.0",
   "description": "Find and compare public agent skill benchmark evidence, explore ranked skills, shortlist candidates, and plan paired evaluations. Read-only: no skill downloads, installation, execution, or account access.",
   "author": {
-    "name": "DecimalAI LLC",
+    "name": "DecimalAI",
     "email": "hello@decimal.ai",
     "url": "https://decimal.ai"
   },

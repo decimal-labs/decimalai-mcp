@@ -3,7 +3,7 @@
     "displayName": "DecimalAI Skill Intelligence",
     "shortDescription": "Find evidence-backed skills",
     "longDescription": "Find and compare public agent skill benchmark evidence, explore ranked skills, shortlist candidates, and plan paired evaluations. Read-only: no skill downloads, installation, execution, or account access. Get public evidence links, measured model and sample sizes, and distinguish missing evidence from real zeroes. No DecimalAI account is required. Catalog benchmarks may use different models and tests. A passed review is not a guarantee of safety or performance. The service receives short generic topics and ordinary request metadata; server logs are retained for 90 days.",
-    "developerName": "DecimalAI LLC",
+    "developerName": "DecimalAI",
     "category": "Productivity",
     "capabilities": [
       "Find public agent skill evidence",

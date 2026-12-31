@@ -1,6 +1,6 @@
 # DecimalAI Skill Intelligence for Google Connected Console
 
-Prepared December 15, 2026. Draft for founder review. A working custom MCP
+Prepared December 15, 2026. Draft. A working custom MCP
 connection and a gallery listing are separate from Connected Console approval.
 
 ## Fields to enter
@@ -8,7 +8,7 @@ connection and a gallery listing are separate from Connected Console approval.
 | Field | Value |
 | --- | --- |
 | Connected app name | DecimalAI Skill Intelligence |
-| Developer | DecimalAI LLC (confirm against the registered organization) |
+| Developer | DecimalAI (must match the registered organization) |
 | Icon | [DecimalAI mark](openai-plugin/decimalai-skill-intelligence/assets/icon.png), 512 × 512 PNG under 1 MB |
 | Description | Find agent skills, compare published benchmark results and explore role packs with links to DecimalAI’s evidence. |
 | Website | https://app.decimal.ai/skills |
